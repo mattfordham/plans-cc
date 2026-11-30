@@ -10,6 +10,15 @@
 //   node plans-git.js mode                           print none|local|inline|branch
 //   node plans-git.js is-plans-branch <name>         print yes|no — is <name> the plans
 //                                                    branch? (it must never be a **Base:**)
+//   node plans-git.js branch-name <type> <NNN-slug>  print the suggested task branch:
+//                                                    <type>/<NNN-slug>, prefixed with
+//                                                    `<branch_prefix>/` when configured
+//   node plans-git.js worktree-path <NNN-slug>       print the execution worktree path
+//   node plans-git.js worktree-layout [<NNN-slug>]   print `key: value` lines — toplevel,
+//                                                    root, relpath, branch_prefix,
+//                                                    worktrees_dir, and with a stem also
+//                                                    worktree, workdir, plans_link,
+//                                                    plans_target
 //
 // Setup (run from the project root — the current directory is the root):
 //
@@ -88,6 +97,35 @@ try {
       for (const m of res.renumbered || []) console.log(`Renumbered #${m.from} → #${m.to}`);
       printWarnings(res.warnings);
     }
+  } else if (subcommand === "branch-name") {
+    const [type, stem] = args;
+    if (!type || !stem) console.log("Warning: plans-git branch-name needs <type> <NNN-slug>");
+    else console.log(plansGit.branchName(root, type, stem));
+  } else if (subcommand === "worktree-path" || subcommand === "worktree-layout") {
+    // Outside any plans-cc project, place worktrees relative to cwd.
+    const stem = args[0];
+    const layout = plansGit.worktreeLayout(root || process.cwd(), stem);
+    if (subcommand === "worktree-path") {
+      if (!stem) console.log("Warning: plans-git worktree-path needs <NNN-slug>");
+      else console.log(layout.worktree);
+    } else {
+      const lines = [
+        ["toplevel", layout.toplevel],
+        ["root", layout.root],
+        ["relpath", layout.relpath],
+        ["branch_prefix", layout.branchPrefix || ""],
+        ["worktrees_dir", layout.worktreesDir],
+      ];
+      if (stem) {
+        lines.push(
+          ["worktree", layout.worktree],
+          ["workdir", layout.workdir],
+          ["plans_link", layout.plansLink],
+          ["plans_target", layout.plansTarget]
+        );
+      }
+      for (const [k, v] of lines) console.log(`${k}: ${v}`);
+    }
   } else if (subcommand === "is-plans-branch") {
     console.log(plansGit.isPlansBranch(args[0] || "", root) ? "yes" : "no");
   } else if (subcommand === "bootstrap") {
@@ -123,7 +161,7 @@ try {
     }
   } else {
     console.log(
-      `Warning: unknown plans-git subcommand "${subcommand || ""}" (expected commit, sync, renumber, mode, is-plans-branch, init-branch, migrate, join, or bootstrap)`
+      `Warning: unknown plans-git subcommand "${subcommand || ""}" (expected commit, sync, renumber, mode, is-plans-branch, branch-name, worktree-path, worktree-layout, init-branch, migrate, join, or bootstrap)`
     );
   }
 } catch (err) {

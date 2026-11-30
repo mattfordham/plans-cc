@@ -116,3 +116,33 @@ test("resolves through a .plans that is a git worktree (branch mode)", () => {
   // From inside the .plans worktree itself, the walk still lands on the root.
   assert.strictEqual(findProjectRoot(path.join(tmpRoot, ".plans")), tmpRoot);
 });
+
+test("from deep inside a worktree, resolves to the root above .worktrees (toplevel root)", () => {
+  makeConfig(tmpRoot);
+  const deep = path.join(tmpRoot, ".worktrees", "001-slug", "src", "lib");
+  fs.mkdirSync(deep, { recursive: true });
+  assert.strictEqual(findProjectRoot(deep), tmpRoot);
+});
+
+test("nested root: inside a toplevel worktree, resolves to the nested root's main-checkout path", () => {
+  // Monorepo: a suite .plans at the toplevel and a package .plans below it. The
+  // execution worktree lives at <top>/.worktrees/web-100-slug and mirrors the
+  // repo, so packages/web inside it maps back to <top>/packages/web.
+  makeConfig(tmpRoot);
+  const web = path.join(tmpRoot, "packages", "web");
+  makeConfig(web);
+  const wtWeb = path.join(tmpRoot, ".worktrees", "web-100-slug", "packages", "web");
+  fs.mkdirSync(path.join(wtWeb, "src"), { recursive: true });
+  assert.strictEqual(findProjectRoot(wtWeb), web);
+  assert.strictEqual(findProjectRoot(path.join(wtWeb, "src")), web);
+  // Outside packages/web the worktree maps to the suite root.
+  assert.strictEqual(findProjectRoot(path.join(tmpRoot, ".worktrees", "web-100-slug")), tmpRoot);
+});
+
+test("nested root: a .plans that exists only inside the worktree is never returned", () => {
+  makeConfig(tmpRoot);
+  const inWorktree = path.join(tmpRoot, ".worktrees", "001-slug", "sub");
+  fs.mkdirSync(inWorktree, { recursive: true });
+  makeConfig(inWorktree);
+  assert.strictEqual(findProjectRoot(inWorktree), tmpRoot);
+});

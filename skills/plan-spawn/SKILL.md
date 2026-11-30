@@ -81,6 +81,7 @@ These rules bind every invocation; they are not subject to your judgment about h
    - Read the task file. Extract Title, Type, and Status.
    - If Status is `in-progress`, `review`, `in-review`, or `completed`: add the ID + status to an `offenders` list (do not abort yet — collect them all so the user sees the full list).
    - Check whether `.worktrees/NNN-slug/` already exists at the project root (where `NNN-slug` matches the task's filename stem). If so, add to a `worktree_collisions` list. "The project root" is the directory resolved by the **Project-root discovery** contract in step 1 — after that step's `cd`, cwd IS the root, so this relative `.worktrees/` path (and every one below) resolves there even when the session was started from a sub-repo.
+   - **Nested project root** (the root sits below the git toplevel — see **Nested project roots** in CLAUDE.md): every `.worktrees/NNN-slug` in this skill means the task's `[worktree-root]`, the `worktree:` line of `node ~/.claude/plans-cc/plans-git.js worktree-path NNN-slug` (`<toplevel>/.worktrees/[branch_prefix-]NNN-slug`). When the root is the git toplevel that path IS `.worktrees/NNN-slug`, so nothing changes.
 
    After scanning all tasks:
    - If `offenders` is non-empty, abort:
@@ -157,18 +158,18 @@ These rules bind every invocation; they are not subject to your judgment about h
 
    **a. Create the branch** — follow plan-execute step 7c exactly.
    - Determine branch type from task type via the type-map: `bug → fix`, `feature → feature`, `refactor → refactor`, `chore → chore`.
-   - Branch name: `[type]/NNN-[slug]` where `NNN-slug` is the task filename stem.
+   - Branch name: `node ~/.claude/plans-cc/plans-git.js branch-name [type] NNN-slug`, where `NNN-slug` is the task filename stem — `[type]/NNN-[slug]`, prefixed with `[branch_prefix]/` when that config key is set (helper missing ⇒ `[type]/NNN-[slug]`).
    - Spawn always implies worktree mode, so the branch is created via the worktree command in step 6b — do not also run a bare `git checkout -b`.
 
    **b. Create the worktree** — follow plan-execute step 7e's single-repo command sequence exactly:
-   1. Get project root: `git rev-parse --show-toplevel`.
+   1. Resolve the layout: `node ~/.claude/plans-cc/plans-git.js worktree-layout NNN-slug` — `[worktree-root]` is its `worktree:` line, `[worktree-path]` its `workdir:` line (both `[project-root]/.worktrees/NNN-slug` when the root is the git toplevel or the helper is missing).
    2. Create the worktree branched from target (this also creates the branch):
       ```bash
-      git worktree add .worktrees/NNN-slug -b [branch-name] [target]
+      git worktree add [worktree-root] -b [branch-name] [target]
       ```
       `target` is resolved per task in the `a0` sub-step above (per the **Resolve target branch** contract; create it first if missing, per the create-if-missing rule in `a0`). When `**Base:**` is absent, `target` IS the default branch and this command is byte-for-byte unchanged from branching the default branch.
-   3. Ensure `.worktrees/` is in `.gitignore` — read `.gitignore` (create if missing); append `.worktrees/` if not already present.
-   4. Symlink the shared `.plans/` into the worktree:
+   3. Ensure `.worktrees/` is in the git toplevel's `.gitignore` — read `.gitignore` (create if missing); append `.worktrees/` if not already present.
+   4. Symlink the shared `.plans/` into the worktree (the layout's `plans_target:` → `plans_link:`):
       ```bash
       ln -s [project-root]/.plans [worktree-path]/.plans
       ```
@@ -180,6 +181,7 @@ These rules bind every invocation; they are not subject to your judgment about h
    **Branch:** [branch-name]
    **Worktree:** [absolute-worktree-path]
    ```
+   The recorded path is `[worktree-path]` (the `workdir:` line), as in plan-execute step 7e.
 
    **d. Set the task file Status** to `in-progress`.
 
@@ -243,7 +245,7 @@ These rules bind every invocation; they are not subject to your judgment about h
       ```
 
    3. **Per-task prompt construction.** Use plan-execute step 11c's segment execution prompt template, with these fields substituted **per task** (each task gets its own prompt scoped to its own worktree):
-      - `## Task Context` — that task's ID, Title, Type, Branch, and **Worktree:** line set to *that task's* `.worktrees/NNN-slug` absolute path. The worktree line MUST instruct the agent to prefix all bash commands with `cd [that-worktree-path] &&` — work for task A must never touch task B's worktree.
+      - `## Task Context` — that task's ID, Title, Type, Branch, and **Worktree:** line set to *that task's* absolute `[worktree-path]` (`.worktrees/NNN-slug` when the root is the git toplevel). The worktree line MUST instruct the agent to prefix all bash commands with `cd [that-worktree-path] &&` — work for task A must never touch task B's worktree.
       - `## Project Context` — the abbreviated CONTEXT.md content read once in step 3 (same text for every task).
       - `## Code Comment Policy` — include this section only when `plan_comments_off` (from the step-2 config read; same for every task): the conditional block from plan-execute step 11c's template forbidding code comments that reference the plan, task number, task title, or step numbers.
       - `## Previous Work (from earlier segments)` — read from *that task's* `.plans/state/NNN-state.md`: its completed steps, key decisions, and relevant context. For round 1 this is empty (`_None yet_`).
@@ -295,8 +297,8 @@ These rules bind every invocation; they are not subject to your judgment about h
    3. Return to the project root: `cd [project-root]`.
    4. Remove the worktree with the canonical teardown sequence:
       ```bash
-      git worktree remove .worktrees/NNN-slug || git worktree remove --force .worktrees/NNN-slug
-      test ! -e .worktrees/NNN-slug || echo "WARNING: .worktrees/NNN-slug still exists — a process may hold it open"
+      git worktree remove [worktree-root] || git worktree remove --force [worktree-root]
+      test ! -e [worktree-root] || echo "WARNING: [worktree-root] still exists — a process may hold it open"
       git worktree prune
       ```
    5. Strip the `**Worktree:**` line from the task file. **The `**Branch:**` line STAYS.**

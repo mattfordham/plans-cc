@@ -198,6 +198,7 @@ Anything else (e.g., `elaborated/`, `in-progress/`) is unexpected and should be 
    - Get all local branches: `git branch --list`
    - Collect all `**Branch:**` values from tasks in `.plans/pending/*.md`
    - Branches that match a task-branch naming pattern (e.g., `feature/NNN-*`, `plan-NNN-*`) but have no matching task in pending/ are "stale candidates"
+   - **Nested project root** (`node ~/.claude/plans-cc/plans-git.js worktree-layout` prints a `relpath:` other than `.` — see **Nested project roots** in CLAUDE.md): other roots' task branches live in the same repo, so only branches under `[branch_prefix]/` are candidates (e.g. `web/feature/NNN-*`); with no `branch_prefix`, skip this step. When `relpath:` is `.`, nothing changes.
    - **If stale candidates found, use `AskUserQuestion` tool:**
      - Header: "Branches"
      - Question: "Found N branch(es) that may be stale (no matching active task):\n[list branch names]\n\nWhat would you like to do?"
@@ -214,6 +215,7 @@ Anything else (e.g., `elaborated/`, `in-progress/`) is unexpected and should be 
    - **Gather both sides:**
      - **Registry:** `git worktree list --porcelain` (skip this step's git parts silently if not in a git repo). It emits a `worktree <abs-path>` line per registered worktree. Parse each by stripping the literal `worktree ` prefix (the first 9 characters, i.e. `sed 's/^worktree //'`) and keeping the **entire** remainder as the absolute path — the path may contain spaces, so never split on whitespace or take a single field (`cut -d' ' -f2` truncates a path like `/Users/me/My Work/repo` at the first space). Keep the ones under `.worktrees/`.
      - **Disk:** the immediate subdirectories of `.worktrees/` (may be absent).
+   - **Nested project root** (`relpath:` other than `.`): `.worktrees/` here means the layout's `worktrees_dir:` (the git toplevel's `.worktrees/`), which other roots share. Only consider entries named `[branch_prefix]-NNN-*` (registry and disk alike), and read the task ID after that prefix; with no `branch_prefix`, skip the reap and only run `git worktree prune`. When `relpath:` is `.`, nothing changes.
    - Do **not** early-exit just because `.worktrees/` is missing — git may still list worktrees under a since-deleted `.worktrees/` (the *registered but missing* case below). Only skip the entire step when the repo is not git AND `.worktrees/` does not exist.
    - **Classify each entry into one of two desync kinds:**
      - **On disk but unregistered** — a directory under `.worktrees/` that `git worktree list` does NOT contain. These are the corpses: `git worktree prune` will NOT clean them (git has no record to prune), so they need explicit removal.

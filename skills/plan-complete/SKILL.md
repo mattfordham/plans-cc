@@ -355,10 +355,10 @@ If `$ARGUMENTS` contains any of these words (case-insensitive) alongside the tas
 
     1. **Merge.** The merge was already handled by step 10 above via its A/B/C/D decision table — do NOT re-merge, do NOT `cd` to the project root and `git checkout [target-branch]` (`[target-branch]` being the value step 3.5 resolved per the **Resolve target branch** contract; with no `**Base:**` field it is the default branch, unchanged from before). If the user chose "Skip merge" in step 8, skip merging here too. (Step 10 never checks out inside this kept worktree; its case dispatch keeps the merge off the worktree's tree.)
     2. **Remove the worktree** using the canonical teardown sequence (`remove` → `remove --force` fallback → `test ! -e` warning → `git worktree prune`).
-       - **Single-repo:**
+       - **Single-repo** — `[worktree-root]` is the git worktree that holds the recorded `**Worktree:**` path: `git -C [worktree-path] rev-parse --show-toplevel`. It is the `**Worktree:**` path itself unless the project root is nested below the git toplevel (see **Nested project roots** in CLAUDE.md), where the recorded path is the root's directory inside the worktree.
          ```bash
-         git worktree remove [worktree-path] || git worktree remove --force [worktree-path]
-         test ! -e [worktree-path] || echo "WARNING: [worktree-path] still exists — a process may hold it open"
+         git worktree remove [worktree-root] || git worktree remove --force [worktree-root]
+         test ! -e [worktree-root] || echo "WARNING: [worktree-root] still exists — a process may hold it open"
          git worktree prune
          ```
        - **Multi-repo** (task has a `**Repos:**` field or `(multi-repo: ...)` parenthetical): apply the canonical sequence to each per-repo worktree, then remove the symlinked parent tree. Address each repo with `git -C` rather than `cd`, so no command depends on a directory change persisting from the previous one. For each listed repo:

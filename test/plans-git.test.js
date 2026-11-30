@@ -1097,3 +1097,147 @@ test("syncStatus: rebaseStuck when rebase-merge or rebase-apply exists", () => {
     assert.strictEqual(plansGit.syncStatus(root).rebaseStuck, false, name);
   }
 });
+
+// --- nested project roots (a monorepo with per-package .plans below the toplevel) ---
+
+// A monorepo whose toplevel holds a suite .plans (orphan `plans-suite`) and
+// whose packages/web holds its own .plans (orphan `plans-web`, branch_prefix
+// "web"). Both are ignored by the slashless `.plans` line.
+function makeNestedProject({ webConfig } = {}) {
+  const top = path.join(tmpRoot, "mono");
+  fs.mkdirSync(path.join(top, "packages", "web"), { recursive: true });
+  fs.writeFileSync(path.join(top, "packages", "web", "README.md"), "web\n");
+  makeRepo(top, { ignorePlans: true });
+  gitOk(top, "worktree", "add", "-q", "--orphan", "-b", "plans-suite", path.join(top, ".plans"));
+  writeConfig(path.join(top, ".plans"), { git_commits: true, sync: { branch: "plans-suite" } });
+  const web = path.join(top, "packages", "web");
+  gitOk(top, "worktree", "add", "-q", "--orphan", "-b", "plans-web", path.join(web, ".plans"));
+  writeConfig(
+    path.join(web, ".plans"),
+    webConfig || { git_commits: true, branch_prefix: "web", sync: { branch: "plans-web" } }
+  );
+  return { top, web };
+}
+
+test("detectMode: branch for a nested root whose .plans is a worktree of its own plans branch", () => {
+  const { top, web } = makeNestedProject();
+  assert.strictEqual(plansGit.detectMode(web), "branch");
+  assert.strictEqual(plansGit.detectMode(top), "branch");
+});
+
+test("commit: a nested root commits to its own plans worktree, not the toplevel's", () => {
+  const { top, web } = makeNestedProject();
+  const codeHead = gitOk(top, "rev-parse", "HEAD");
+  const res = plansGit.commit(web, "plan: capture #100 - Web task");
+  const webPlans = path.join(web, ".plans");
+
+  assert.strictEqual(res.mode, "branch");
+  assert.strictEqual(res.committed, true);
+  assert.strictEqual(gitOk(webPlans, "rev-parse", "--abbrev-ref", "HEAD"), "plans-web");
+  assert.strictEqual(headSubject(webPlans), "plan: capture #100 - Web task");
+  // The suite plans branch has no commits yet; the code repo is untouched.
+  assert.strictEqual(commitCount(path.join(top, ".plans")), 0);
+  assert.strictEqual(gitOk(top, "rev-parse", "HEAD"), codeHead);
+  assert.strictEqual(gitOk(top, "status", "--porcelain"), "");
+});
+
+test("isPlansBranch: each nested root honours its own sync.branch", () => {
+  const { top, web } = makeNestedProject();
+  assert.strictEqual(plansGit.isPlansBranch("plans-web", web), true);
+  assert.strictEqual(plansGit.isPlansBranch("origin/plans-web", web), true);
+  assert.strictEqual(plansGit.isPlansBranch("plans-suite", top), true);
+  assert.strictEqual(plansGit.isPlansBranch("main", web), false);
+  assert.strictEqual(plansGit.isPlansBranch("web/feature/100-x", web), false);
+  assert.strictEqual(plansGit.isPlansBranch("plans", web), false);
+});
+
+test("isPlansBranch: another root's plans worktree in the same repo is a plans branch too", () => {
+  const { top, web } = makeNestedProject();
+  assert.strictEqual(plansGit.isPlansBranch("plans-suite", web), true);
+  assert.strictEqual(plansGit.isPlansBranch("plans-web", top), true);
+});
+
+// --- branchName / worktreeLayout ---
+
+test("branchName: no branch_prefix gives today's <type>/<NNN-slug>", () => {
+  const root = makeBranchModeProject();
+  assert.strictEqual(plansGit.branchName(root, "feature", "001-add-dark-mode"), "feature/001-add-dark-mode");
+  assert.strictEqual(plansGit.branchName(null, "fix", "002-x"), "fix/002-x");
+});
+
+test("branchName: branch_prefix prefixes the suggested name", () => {
+  const { top, web } = makeNestedProject();
+  assert.strictEqual(plansGit.branchName(web, "feature", "100-slug"), "web/feature/100-slug");
+  assert.strictEqual(plansGit.branchName(top, "feature", "001-slug"), "feature/001-slug");
+});
+
+test("readBranchPrefix: malformed values are ignored", () => {
+  for (const bad of [42, "", "   ", "a b", "../x", "a/b", "-x", "x.lock", "x."]) {
+    const root = path.join(tmpRoot, `p${Math.random().toString(36).slice(2)}`);
+    writeConfig(path.join(root, ".plans"), { branch_prefix: bad });
+    assert.strictEqual(plansGit.readBranchPrefix(root), null, JSON.stringify(bad));
+  }
+  const ok = path.join(tmpRoot, "ok");
+  writeConfig(path.join(ok, ".plans"), { branch_prefix: " web " });
+  assert.strictEqual(plansGit.readBranchPrefix(ok), "web");
+});
+
+test("worktreeLayout: a root at the git toplevel keeps today's .worktrees/NNN-slug layout", () => {
+  const root = makeBranchModeProject();
+  const l = plansGit.worktreeLayout(root, "001-add-dark-mode");
+  const wt = path.join(root, ".worktrees", "001-add-dark-mode");
+  assert.deepStrictEqual(l, {
+    toplevel: root,
+    root,
+    relpath: ".",
+    branchPrefix: null,
+    worktreesDir: path.join(root, ".worktrees"),
+    worktree: wt,
+    workdir: wt,
+    plansLink: path.join(wt, ".plans"),
+    plansTarget: path.join(root, ".plans"),
+  });
+});
+
+test("worktreeLayout: a nested root puts the worktree under the toplevel and the .plans link at its relpath", () => {
+  const { top, web } = makeNestedProject();
+  const l = plansGit.worktreeLayout(web, "100-slug");
+  const wt = path.join(top, ".worktrees", "web-100-slug");
+  assert.deepStrictEqual(l, {
+    toplevel: top,
+    root: web,
+    relpath: path.join("packages", "web"),
+    branchPrefix: "web",
+    worktreesDir: path.join(top, ".worktrees"),
+    worktree: wt,
+    workdir: path.join(wt, "packages", "web"),
+    plansLink: path.join(wt, "packages", "web", ".plans"),
+    plansTarget: path.join(web, ".plans"),
+  });
+});
+
+test("worktreeLayout: a nested root without branch_prefix uses a bare NNN-slug under the toplevel", () => {
+  const { top, web } = makeNestedProject({ webConfig: { git_commits: true, sync: { branch: "plans-web" } } });
+  const l = plansGit.worktreeLayout(web, "100-slug");
+  assert.strictEqual(l.worktree, path.join(top, ".worktrees", "100-slug"));
+  assert.strictEqual(l.workdir, path.join(top, ".worktrees", "100-slug", "packages", "web"));
+});
+
+test("worktreeLayout: a root that is not a git repo keeps <root>/.worktrees/NNN-slug", () => {
+  const root = path.join(tmpRoot, "parent");
+  writeConfig(path.join(root, ".plans"), {});
+  const l = plansGit.worktreeLayout(root, "003-x");
+  assert.strictEqual(l.toplevel, root);
+  assert.strictEqual(l.relpath, ".");
+  assert.strictEqual(l.worktree, path.join(root, ".worktrees", "003-x"));
+  assert.strictEqual(l.workdir, l.worktree);
+});
+
+test("worktreeLayout: without a stem it reports only the root placement", () => {
+  const { top, web } = makeNestedProject();
+  const l = plansGit.worktreeLayout(web);
+  assert.strictEqual(l.toplevel, top);
+  assert.strictEqual(l.relpath, path.join("packages", "web"));
+  assert.strictEqual(l.worktree, undefined);
+  assert.strictEqual(l.workdir, undefined);
+});

@@ -417,7 +417,7 @@ These rules bind every invocation. They are not subject to your judgment about t
         - `feature` → "feature"
         - `refactor` → "refactor"
         - `chore` → "chore"
-      - Generate suggested branch name: `[type]/NNN-[slug]` (e.g., `feature/001-add-dark-mode`)
+      - Generate suggested branch name: `node ~/.claude/plans-cc/plans-git.js branch-name [type] NNN-slug` (NNN-slug is the task filename stem). It prints `[type]/NNN-[slug]` (e.g., `feature/001-add-dark-mode`), or `[branch_prefix]/[type]/NNN-[slug]` (e.g., `web/feature/100-add-dark-mode`) when the optional `branch_prefix` config key is set (see **Nested project roots** in CLAUDE.md). If the helper is missing, use `[type]/NNN-[slug]`.
       - **Resolve the target branch** (the branch to branch/switch FROM): read the task's `**Base:**` header field (if present) and set `target` per the **Resolve target branch** contract in CLAUDE.md — `target` is the `**Base:**` value when that field is present and non-empty, OTHERWISE the repo's default branch. `target` is used at every branch-creation and pre-switch site below.
         - **Create-if-missing rule (referenced by all four branch-creation/pre-switch sites):** If `target` does not exist locally in the repo being branched, create it from that repo's default branch first (`git branch <target> <default-branch>`), print a one-line notice `Base branch <target> not found in <repo> — created locally from <default-branch> (not pushed).`, and NEVER push it.
         - When `**Base:**` is absent, `target` IS the default branch and every command below is byte-for-byte unchanged from today.
@@ -458,24 +458,23 @@ These rules bind every invocation. They are not subject to your judgment about t
    e. **Create worktree** (only if `worktree_mode` is true and branch was created in step 7c)
 
       **Single-repo path** (when `multi_repo_mode` is false):
-      1. Get project root: `git rev-parse --show-toplevel`
+      1. Resolve the worktree layout: `node ~/.claude/plans-cc/plans-git.js worktree-layout NNN-slug` (NNN-slug is the task filename stem, e.g. `003-fix-login`). Take `[worktree-root]` from its `worktree:` line (the git worktree itself, used to create and remove it) and `[worktree-path]` from its `workdir:` line (where all work happens). When the project root is the git toplevel (the usual case) both are `[project-root]/.worktrees/NNN-slug`, exactly as before. When the project root is nested below the git toplevel (e.g. a monorepo's `packages/<x>/.plans`), the worktree is `<toplevel>/.worktrees/[branch_prefix-]NNN-slug` and `[worktree-path]` is the project root's directory inside it (see **Nested project roots** in CLAUDE.md). If the helper is missing, both are `[project-root]/.worktrees/NNN-slug`.
       2. Check not already in a worktree: `git rev-parse --is-inside-work-tree` and `git rev-parse --show-superproject-working-tree`
          - If already in a worktree: warn "Already inside a worktree. Falling back to normal branch mode.", set `worktree_mode = false`, create branch from target with `git checkout -b [branch-name] [target]` instead (create `target` first if missing, per the create-if-missing rule in step 7c; byte-for-byte unchanged when target == default), and skip remaining worktree steps
-      3. Create worktree branched from target: `git worktree add .worktrees/NNN-slug -b [branch-name] [target]`
-         - Where NNN-slug matches the task filename stem (e.g., `003-fix-login`)
+      3. Create worktree branched from target: `git worktree add [worktree-root] -b [branch-name] [target]`
          - `target` is resolved in step 7c per the **Resolve target branch** contract; create it first if missing, per the create-if-missing rule in step 7c. When target == the default branch, this is byte-for-byte unchanged from today.
-      4. Ensure `.worktrees/` is in `.gitignore`:
+      4. Ensure `.worktrees/` is in `.gitignore` at the git toplevel (the `toplevel:` line; the project root itself in the usual case):
          - Read `.gitignore` (create if doesn't exist)
          - If `.worktrees/` not present, append it
-      5. Symlink shared .plans/: `ln -s [project-root]/.plans [worktree-path]/.plans`
+      5. Symlink shared .plans/: `ln -s [plans_target] [plans_link]`, from the layout's `plans_target:` and `plans_link:` lines — `ln -s [project-root]/.plans [worktree-path]/.plans` (the same thing when the helper is missing). For a nested root the link sits in the root's directory inside the worktree and points at the nested root's `.plans`, never the toplevel's.
          - Branch mode: unchanged. The symlink resolves to the `.plans` worktree on the plans branch, so status writes from the execution worktree land in `<root>/.plans`. Commits go through `plans-git.js commit` and land on the plans branch, never the task branch. The code repo's ignored, slashless `.plans` keeps the symlink out of this worktree's `git add -A` (see the *worktree `.plans` symlinks are unchanged* invariant in CLAUDE.md → **Plans storage mode**).
       5b. **Symlink the configured `worktree_links` directories** (see the `worktree_links` contract). Read `worktree_links` from `.plans/config.json`; if the key is absent, do nothing here — that is today's behavior exactly. For each entry that exists at the project root and is not already present in the worktree:
           ```bash
           ln -s [project-root]/[entry] [worktree-path]/[entry]
           ```
           Skip (and report in one line) any entry that does not exist at the project root — a stale config entry is a warning, never a failure. Report the links created so the user can see what the worktree actually has.
-      6. Add metadata to task file: `**Worktree:** [absolute-worktree-path]` (below the Branch line)
-      7. Set execution working directory to the worktree path for all subsequent steps
+      6. Add metadata to task file: `**Worktree:** [absolute-worktree-path]` (below the Branch line) — this is `[worktree-path]`, so every skill that `cd`s into the recorded worktree lands in the project root's directory and resolves the same `.plans`
+      7. Set execution working directory to `[worktree-path]` for all subsequent steps
 
       **Multi-repo path** (when `multi_repo_mode` is true):
 
@@ -1081,10 +1080,10 @@ These rules bind every invocation. They are not subject to your judgment about t
 
    - **If `keep_mode` is FALSE (default — behavior unchanged):**
      3. Return to project root: `cd [project-root]`
-     4. Remove worktree with the canonical teardown sequence:
+     4. Remove worktree with the canonical teardown sequence, where `[worktree-root]` is from step 7e (`node ~/.claude/plans-cc/plans-git.js worktree-path NNN-slug`; `.worktrees/NNN-slug` when the project root is the git toplevel):
         ```bash
-        git worktree remove .worktrees/NNN-slug || git worktree remove --force .worktrees/NNN-slug
-        test ! -e .worktrees/NNN-slug || echo "WARNING: .worktrees/NNN-slug still exists — a process may hold it open"
+        git worktree remove [worktree-root] || git worktree remove --force [worktree-root]
+        test ! -e [worktree-root] || echo "WARNING: [worktree-root] still exists — a process may hold it open"
         git worktree prune
         ```
      5. Remove `**Worktree:**` line from task file (branch metadata stays)

@@ -326,6 +326,8 @@ Task files are plain markdown with metadata at the top and sections for What, Wh
 
 `config.json` includes a `plan_comments` setting (asked during `/plan-init`): set it to `false` to forbid executors from writing plan/task-referencing code comments (e.g. `// Task #012 Step 3`) — useful for projects that don't keep `.plans/` in the repo. A missing key means such comments are allowed.
 
+**Monorepos (nested project roots).** A `.plans/` can live below the git toplevel, e.g. one per package at `packages/<x>/.plans` plus a suite-wide one at the root; the nearest `.plans/` from your working directory wins. Execution worktrees for a nested root are created at `<toplevel>/.worktrees/<branch_prefix>-NNN-slug`, with the `.plans` symlink at the root's own path inside the worktree. Add an optional `"branch_prefix": "<x>"` to that root's `config.json` to namespace its suggested branches (`<x>/feature/100-slug`) and worktree names. Absent, branch names are unchanged.
+
 ## Desktop app (macOS)
 
 plans-cc has a companion native macOS app — a **read-only personal viewer** for your tasks across *every* project on your machine. Because tasks live in a separate `.plans/` folder in each repo, there's normally no way to see all your work at once without `cd`-ing into each project in turn. The desktop app solves that. It never writes to `.plans/` — it only reads the registry and your task files and shows them.

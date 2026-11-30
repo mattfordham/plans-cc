@@ -299,3 +299,93 @@ test("the plans branch is recognized by isPlansBranch so it can never be a Base"
   assert.strictEqual(plansGit.isPlansBranch("notes", root), true);
   assert.strictEqual(cliOut(root, "is-plans-branch", "notes").trim(), "yes");
 });
+
+// Parse `key: value` lines from worktree-layout.
+function layoutOf(out) {
+  const map = {};
+  for (const line of out.trim().split("\n")) {
+    const i = line.indexOf(": ");
+    if (i > 0) map[line.slice(0, i)] = line.slice(i + 2);
+  }
+  return map;
+}
+
+test("a root at the git toplevel keeps today's branch name and .worktrees/NNN-slug layout", () => {
+  const root = fs.realpathSync(cloneOf(makeOrigin(), "a"));
+  initBranch(root);
+  assert.strictEqual(cliOut(root, "branch-name", "feature", "001-x"), "feature/001-x\n");
+  const wt = path.join(root, ".worktrees", "001-x");
+  assert.strictEqual(cliOut(root, "worktree-path", "001-x"), `${wt}\n`);
+  assert.deepStrictEqual(layoutOf(cliOut(root, "worktree-layout", "001-x")), {
+    toplevel: root,
+    root,
+    relpath: ".",
+    branch_prefix: "",
+    worktrees_dir: path.join(root, ".worktrees"),
+    worktree: wt,
+    workdir: wt,
+    plans_link: path.join(wt, ".plans"),
+    plans_target: path.join(root, ".plans"),
+  });
+});
+
+test("a nested root: prefixed branch, toplevel worktree, .plans link at the root's relpath, commits on its own plans branch", () => {
+  const top = fs.realpathSync(cloneOf(makeOrigin(), "mono"));
+  write(path.join(top, "packages", "web", "README.md"), "web\n");
+  gitOk(top, "add", "-A");
+  gitOk(top, "commit", "-q", "-m", "add web");
+  const web = path.join(top, "packages", "web");
+
+  assert.match(lastLine(cliOut(top, "init-branch", "--branch", "plans-suite", "--no-push", ...SETUP_FLAGS)), /^OK: \.plans is on branch plans-suite/);
+  assert.match(lastLine(cliOut(web, "init-branch", "--branch", "plans-web", "--no-push", ...SETUP_FLAGS)), /^OK: \.plans is on branch plans-web/);
+  const webPlans = path.join(web, ".plans");
+  const configFile = path.join(webPlans, "config.json");
+  write(configFile, JSON.stringify({ ...JSON.parse(read(configFile)), branch_prefix: "web" }, null, 2) + "\n");
+  cliOut(web, "commit", "plan: set branch_prefix");
+  assert.strictEqual(gitOk(top, "status", "--porcelain"), "");
+
+  assert.strictEqual(cliOut(web, "mode").trim(), "branch");
+  assert.strictEqual(cliOut(top, "mode").trim(), "branch");
+  assert.strictEqual(cliOut(web, "is-plans-branch", "plans-web").trim(), "yes");
+  assert.strictEqual(cliOut(top, "is-plans-branch", "plans-suite").trim(), "yes");
+  assert.strictEqual(cliOut(web, "is-plans-branch", "plans-suite").trim(), "yes");
+  assert.strictEqual(cliOut(web, "is-plans-branch", "main").trim(), "no");
+
+  const branch = cliOut(web, "branch-name", "feature", "100-x").trim();
+  assert.strictEqual(branch, "web/feature/100-x");
+  assert.strictEqual(cliOut(top, "branch-name", "feature", "001-y").trim(), "feature/001-y");
+
+  const wt = path.join(top, ".worktrees", "web-100-x");
+  const layout = layoutOf(cliOut(web, "worktree-layout", "100-x"));
+  assert.deepStrictEqual(layout, {
+    toplevel: top,
+    root: web,
+    relpath: path.join("packages", "web"),
+    branch_prefix: "web",
+    worktrees_dir: path.join(top, ".worktrees"),
+    worktree: wt,
+    workdir: path.join(wt, "packages", "web"),
+    plans_link: path.join(wt, "packages", "web", ".plans"),
+    plans_target: webPlans,
+  });
+  assert.strictEqual(cliOut(web, "worktree-path", "100-x").trim(), wt);
+
+  // Create the worktree exactly as plan-execute 7e does from the layout.
+  gitOk(web, "worktree", "add", "-q", layout.worktree, "-b", branch, "main");
+  fs.symlinkSync(layout.plans_target, layout.plans_link);
+
+  // From inside the worktree's copy of packages/web, discovery and commits
+  // resolve to the web root and its plans branch — not the suite.
+  assert.strictEqual(cliOut(layout.workdir, "mode").trim(), "branch");
+  const viaLink = path.join(layout.plans_link, "pending", "100-x.md");
+  write(viaLink, taskFile("100", "X", "in-progress"));
+  assert.strictEqual(cliOut(layout.workdir, "commit", "plan: start work on task #100").trim(), "");
+  assert.strictEqual(gitOk(webPlans, "log", "-1", "--format=%s"), "plan: start work on task #100");
+  assert.strictEqual(gitOk(webPlans, "branch", "--show-current"), "plans-web");
+  assert.notStrictEqual(gitOk(path.join(top, ".plans"), "log", "-1", "--format=%s"), "plan: start work on task #100");
+
+  // The nested .plans symlink is ignored in the worktree: `add -A` never stages it.
+  gitOk(layout.worktree, "add", "-A");
+  assert.strictEqual(gitOk(layout.worktree, "diff", "--cached", "--name-only"), "");
+  assert.strictEqual(gitOk(layout.worktree, "status", "--porcelain"), "");
+});

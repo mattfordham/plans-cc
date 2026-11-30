@@ -155,7 +155,7 @@ Initialize the `.plans/` directory structure for lightweight task management.
      "segment_threshold": 4
    }
    ```
-   - Do **not** seed a `models` or `worktree_links` key — those are opt-in, documented in `CLAUDE.md`, and honored only when hand-added. They are never seeded and never offered here.
+   - Do **not** seed a `models`, `worktree_links` or `branch_prefix` key — those are opt-in, documented in `CLAUDE.md`, and honored only when hand-added. They are never seeded and never offered here.
    - Do **not** write `.plans/SKILL_NOTES.md` in this step. It is an **optional** per-project notes file (`## all` + per-skill `## <skill-name>` sections) that several skills read if present; absent, every skill behaves exactly as today. Unlike `models`/`worktree_links`, it is **offered** in step 9 — pre-filled from detected project signals — and created **only on the user's explicit consent**. Declining writes nothing. It is documented in `CLAUDE.md` (see **Per-project skill notes**).
 
 7. **Configure git tracking for `.plans/`**
