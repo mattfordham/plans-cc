@@ -445,11 +445,13 @@ optional `execution` object in `.plans/config.json` makes worktree execution the
   worktree is reviewed in a fresh one); `no-worktree` (or `no worktree`) opts a single run out.
 - `worktree: "required"` — the same, but `no-worktree` is an error and the review-resume question
   never offers the current directory.
-- Under either value no skill switches the main checkout's branch: `/plan-reopen` stops offering
+- Under any of these values no skill switches the main checkout's branch: `/plan-reopen` stops offering
   "Checkout branch", and `/plan-merge-reviews` builds its dry-run and integration branch in a
   worktree at `.worktrees/[branch_prefix-]integration-review-NNN-MMM`. (`/plan-pause`,
   `/plan-backlog` and `/plan-complete` only switch it back when a review was done in it, which no
   longer happens.)
+- `worktree: "pinned"` with `path` — every task runs in ONE long-lived worktree instead; see
+  **Pinned worktree** below.
 - `keep: true` — a worktree run also keeps its worktree (as `keep`), so it is reviewed in place
   and torn down by `/plan-complete`.
 - With `worktree` set to `default`/`required`, plan-execute step 7c's **pre-switch** (which
@@ -459,9 +461,45 @@ optional `execution` object in `.plans/config.json` makes worktree execution the
   `keep: …`). Unknown values read as absent. **Absent ⇒ `worktree: off`, `keep: false` — today's
   behavior exactly**, byte-identical. Not seeded by `/plan-init`.
 - Call sites: `plan-execute` step 2 (applied after keyword detection; also reached by
-  `plan-capture`'s auto-execute), step 6 (review-resume question), step 7c (pre-switch);
+  `plan-capture`'s auto-execute), step 6 (review-resume question), step 7c (pre-switch), step
+  7e (pinned path); `plan-complete` 11a and `plan-backlog` (pinned release);
   `plan-review` step 2; `plan-reopen` step 5b; `plan-merge-reviews` step 2. `plan-spawn` always
   uses worktrees and ignores the key.
+
+### Pinned worktree (`execution.worktree: "pinned"`) — cross-skill contract
+
+Per-task worktrees start cold (empty build directory, no dependencies) and vanish at
+completion. A root that works one task at a time can instead pin ONE long-lived worktree —
+also a natural place to hack outside the plan system — whose build state stays warm:
+
+```json
+"execution": { "worktree": "pinned", "path": ".worktrees/web" }
+```
+
+- `path` is relative to the git toplevel and must stay inside it (no absolute path, no `..`
+  escape); otherwise the whole key reads as `off`, and `execution-config` prints a `Warning:`.
+  `pinned` implies `keep`. `execution-config` also prints `pinned_worktree:` (the git worktree)
+  and `pinned_workdir:` (the root's directory inside it — what `**Worktree:**` records).
+- **One holder at a time.** A pending task whose `**Worktree:**` is the pinned workdir (and is
+  not completed) holds it. Helpers, each ending in one `OK: …` or `Error: …` line, exit 0:
+  - `pinned-ensure [--target <b>]` — create it if missing (`git worktree add --detach` at the
+    target, default branch by default), run `worktree_setup` once on creation, and link `.plans`
+    plus the `worktree_links` entries into its workdir (idempotent). A directory at the path
+    that is not a worktree of this repo is an error.
+  - `pinned-claim <NNN-slug> --branch <b> [--target <t>]` — ensure, then refuse when another
+    task holds it, when it has uncommitted changes, or when it is on a branch that is not `<b>`
+    (e.g. a hand-made hack branch); a no-op resume when it is already on `<b>`; otherwise
+    switch to `<b>` (created from `<t>` if it does not exist).
+  - `pinned-release [--target <t>]` — switch it back to `<t>`, detached; refuses uncommitted
+    changes.
+- Lifecycle: `plan-execute` claims it in step 7e (and re-claims on every resume, step 6);
+  `plan-review` claims it for a task that has no live `**Worktree:**` and reviews in place;
+  `plan-complete` 11a **releases** it instead of `git worktree remove`; `plan-backlog` releases
+  it after committing. `plan-pause` leaves it held (the task is still in review). Single-repo
+  only; `plan-spawn` (parallel by design) ignores the key.
+- Hacking outside the plan system happens in the same worktree while no task holds it: switch
+  to a branch, work, land it on the default branch, then `git switch --detach <default>`. A
+  claim refuses while it is dirty or on such a branch, naming the command to hand it back.
 
 ### Worktree setup (`worktree_setup`) — cross-skill contract
 

@@ -331,6 +331,8 @@ Task files are plain markdown with metadata at the top and sections for What, Wh
 
 **Worktrees by default.** If several sessions share one checkout (parallel agents, a monorepo with one agent per package), a single run without `worktree` checks out a branch underneath everyone else. Add `"execution": {"worktree": "default", "keep": true}` to `config.json` and every `/plan-execute` runs as `worktree keep` and every `/plan-review` as `worktree`; `no-worktree` opts one run out. No skill switches the main checkout's branch while this is set. Use `"worktree": "required"` to forbid running in the main checkout at all.
 
+**One long-lived worktree.** If you work one task at a time and want a warm build, pin a single worktree instead: `"execution": {"worktree": "pinned", "path": ".worktrees/web"}` (relative to the repo top). Every task of that root is executed and reviewed there, `/plan-complete` hands it back to the default branch instead of deleting it, and a second task is refused while one holds it. Between tasks it is yours to hack in.
+
 **Preparing new worktrees.** A fresh worktree has only tracked files: no `node_modules`, no build directory. Set `"worktree_setup"` to a shell command (or `{"command": …, "timeout_seconds": …}`) and plans-cc runs it in each new execution worktree, from the project root's directory inside it. The command gets `PLANS_ROOT`, `PLANS_TOPLEVEL` (the main checkout, handy for reusing caches), `PLANS_WORKTREE`, `PLANS_WORKDIR`, `PLANS_TASK` and `PLANS_BRANCH`; its output goes to a log, and a failure is reported but never stops the task. For example `"worktree_setup": "npm ci"`, or a script checked into your repo.
 
 ## Desktop app (macOS)

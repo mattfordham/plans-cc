@@ -405,9 +405,9 @@ function plainProject(config) {
 
 test("execution-config prints today's defaults when the key is absent, and the configured values otherwise", () => {
   const root = plainProject({ git_commits: true });
-  assert.strictEqual(cliOut(root, "execution-config"), "worktree: off\nkeep: false\n");
+  assert.strictEqual(cliOut(root, "execution-config"), "worktree: off\nkeep: false\npath: \n");
   write(path.join(root, ".plans", "config.json"), JSON.stringify({ execution: { worktree: "required", keep: true } }));
-  assert.strictEqual(cliOut(path.join(root, ".plans"), "execution-config"), "worktree: required\nkeep: true\n");
+  assert.strictEqual(cliOut(path.join(root, ".plans"), "execution-config"), "worktree: required\nkeep: true\npath: \n");
 });
 
 test("worktree-setup: Skipped without config, OK on success, Warning plus log tail on failure — always exit 0", () => {
@@ -429,4 +429,34 @@ test("worktree-setup: Skipped without config, OK on success, Warning plus log ta
   assert.match(bad.stdout, /\n {2}\| boom\n/);
 
   assert.match(cliOut(root, "worktree-setup"), /^Warning: plans-git worktree-setup needs <NNN-slug>/);
+});
+
+test("pinned-ensure / pinned-claim / pinned-release drive the pinned worktree and always exit 0", () => {
+  const root = plainProject({ execution: { worktree: "pinned", path: ".worktrees/app" } });
+  const pinned = path.join(root, ".worktrees", "app");
+  assert.strictEqual(
+    cliOut(root, "execution-config"),
+    `worktree: pinned\nkeep: true\npath: .worktrees/app\npinned_worktree: ${pinned}\npinned_workdir: ${pinned}\n`
+  );
+
+  assert.match(cliOut(root, "pinned-ensure"), new RegExp(`^OK: pinned worktree ${pinned} \\(created\\)\\n$`));
+  assert.match(cliOut(root, "pinned-ensure"), new RegExp(`^OK: pinned worktree ${pinned}\\n$`));
+
+  const claim = cliOut(root, "pinned-claim", "001-x", "--branch", "feature/001-x", "--target", "main");
+  assert.strictEqual(claim, `OK: pinned worktree ${pinned} on feature/001-x (workdir: ${pinned})\n`);
+  assert.strictEqual(gitOk(pinned, "branch", "--show-current"), "feature/001-x");
+
+  write(path.join(pinned, "dirty.txt"), "x\n");
+  const refused = cli(root, "pinned-release", "--target", "main");
+  assert.strictEqual(refused.status, 0);
+  assert.match(refused.stdout, /^Error: the pinned worktree .* has uncommitted changes/);
+  fs.rmSync(path.join(pinned, "dirty.txt"));
+  assert.strictEqual(cliOut(root, "pinned-release", "--target", "main"), `OK: pinned worktree ${pinned} released to main (detached)\n`);
+
+  assert.match(cliOut(root, "pinned-claim", "002-y"), /^Error: pinned-claim needs <NNN-slug> --branch <branch>/);
+});
+
+test("execution-config warns about a pinned config without a usable path", () => {
+  const root = plainProject({ execution: { worktree: "pinned", path: "../outside" } });
+  assert.match(cliOut(root, "execution-config"), /^worktree: off\nkeep: false\npath: \nWarning: execution.worktree is "pinned" but execution.path/);
 });

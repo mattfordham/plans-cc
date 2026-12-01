@@ -1246,25 +1246,25 @@ test("worktreeLayout: without a stem it reports only the root placement", () => 
 
 test("readExecutionConfig: absent key gives today's behavior (no worktree default, no keep)", () => {
   const root = makeBranchModeProject();
-  assert.deepStrictEqual(plansGit.readExecutionConfig(root), { worktree: "off", keep: false });
-  assert.deepStrictEqual(plansGit.readExecutionConfig(null), { worktree: "off", keep: false });
+  assert.deepStrictEqual(plansGit.readExecutionConfig(root), { worktree: "off", keep: false, path: null });
+  assert.deepStrictEqual(plansGit.readExecutionConfig(null), { worktree: "off", keep: false, path: null });
 });
 
 test("readExecutionConfig: reads worktree default/required and keep", () => {
   const a = path.join(tmpRoot, "a");
-  writeConfig(path.join(a, ".plans"), { execution: { worktree: "default", keep: true } });
-  assert.deepStrictEqual(plansGit.readExecutionConfig(a), { worktree: "default", keep: true });
+  writeConfig(path.join(a, ".plans"), { execution: { worktree: "default", keep: true, path: null } });
+  assert.deepStrictEqual(plansGit.readExecutionConfig(a), { worktree: "default", keep: true, path: null });
   const b = path.join(tmpRoot, "b");
   writeConfig(path.join(b, ".plans"), { execution: { worktree: " Required " } });
-  assert.deepStrictEqual(plansGit.readExecutionConfig(b), { worktree: "required", keep: false });
+  assert.deepStrictEqual(plansGit.readExecutionConfig(b), { worktree: "required", keep: false, path: null });
 });
 
 test("readExecutionConfig: malformed values read as absent, per field", () => {
   const cases = [
-    [{ execution: "worktree" }, { worktree: "off", keep: false }],
-    [{ execution: [] }, { worktree: "off", keep: false }],
-    [{ execution: { worktree: true, keep: "yes" } }, { worktree: "off", keep: false }],
-    [{ execution: { worktree: "always", keep: true } }, { worktree: "off", keep: true }],
+    [{ execution: "worktree" }, { worktree: "off", keep: false, path: null }],
+    [{ execution: [] }, { worktree: "off", keep: false, path: null }],
+    [{ execution: { worktree: true, keep: "yes" } }, { worktree: "off", keep: false, path: null }],
+    [{ execution: { worktree: "always", keep: true } }, { worktree: "off", keep: true, path: null }],
   ];
   for (const [config, expected] of cases) {
     const root = path.join(tmpRoot, `p${Math.random().toString(36).slice(2)}`);
@@ -1393,4 +1393,143 @@ test("runWorktreeSetup: a multi-repo parent (not a git repo) runs in .worktrees/
   assert.strictEqual(fs.readFileSync(path.join(wt, "task.txt"), "utf8").trim(), "003-x");
   assert.deepStrictEqual(fs.readdirSync(wt), ["task.txt"]);
   fs.rmSync(res.logPath, { force: true });
+});
+
+// --- pinned worktree (execution.worktree = "pinned") ---
+
+test("readExecutionConfig: pinned needs a safe relative path, and always keeps", () => {
+  const ok = path.join(tmpRoot, "ok");
+  writeConfig(path.join(ok, ".plans"), { execution: { worktree: "pinned", path: " .worktrees/web/ " } });
+  assert.deepStrictEqual(plansGit.readExecutionConfig(ok), { worktree: "pinned", keep: true, path: ".worktrees/web" });
+  for (const bad of [undefined, 42, "", ".", "/abs/x", "../x", ".worktrees/../../x"]) {
+    const root = path.join(tmpRoot, `p${Math.random().toString(36).slice(2)}`);
+    writeConfig(path.join(root, ".plans"), { execution: { worktree: "pinned", path: bad } });
+    const ex = plansGit.readExecutionConfig(root);
+    assert.strictEqual(ex.worktree, "off", JSON.stringify(bad));
+    assert.match(ex.warning, /execution\.path/, JSON.stringify(bad));
+  }
+});
+
+// A nested project whose web root pins `.worktrees/web`.
+function makePinnedProject(extra = {}) {
+  const { top, web } = makeNestedProject({
+    webConfig: {
+      git_commits: true,
+      branch_prefix: "web",
+      sync: { branch: "plans-web" },
+      execution: { worktree: "pinned", path: ".worktrees/web" },
+      ...extra,
+    },
+  });
+  fs.mkdirSync(path.join(web, ".plans", "pending"), { recursive: true });
+  return { top, web, pinned: path.join(top, ".worktrees", "web"), workdir: path.join(top, ".worktrees", "web", "packages", "web") };
+}
+
+function writeTask(web, stem, fields) {
+  const lines = [`# ${stem}`, "", "**Type:** feature"];
+  for (const [k, v] of Object.entries(fields)) lines.push(`**${k}:** ${v}`);
+  fs.writeFileSync(path.join(web, ".plans", "pending", `${stem}.md`), lines.join("\n") + "\n");
+}
+
+test("pinnedLayout: the pinned worktree sits at the configured path under the toplevel", () => {
+  const { web, pinned, workdir } = makePinnedProject();
+  const l = plansGit.pinnedLayout(web);
+  assert.strictEqual(l.worktree, pinned);
+  assert.strictEqual(l.workdir, workdir);
+  assert.strictEqual(plansGit.pinnedLayout(makeBranchModeProject()), null);
+});
+
+test("ensurePinned: creates the worktree detached at the target and runs worktree_setup once", () => {
+  const { top, web, pinned } = makePinnedProject({ worktree_setup: "echo run >> ../../setup-count.txt" });
+  const first = plansGit.ensurePinned(web, { target: "main" });
+  assert.strictEqual(first.ok, true, JSON.stringify(first));
+  assert.strictEqual(first.created, true);
+  assert.strictEqual(first.setup.ok, true, JSON.stringify(first.setup));
+  assert.strictEqual(gitOk(pinned, "rev-parse", "HEAD"), gitOk(top, "rev-parse", "main"));
+  assert.strictEqual(run(pinned, "symbolic-ref", "-q", "HEAD").status, 1, "detached");
+  const second = plansGit.ensurePinned(web, { target: "main" });
+  assert.strictEqual(second.ok, true);
+  assert.strictEqual(second.created, false);
+  assert.strictEqual(fs.readFileSync(path.join(pinned, "setup-count.txt"), "utf8"), "run\n");
+});
+
+test("ensurePinned: refuses a directory at the path that is not a worktree of this repo", () => {
+  const { web, pinned } = makePinnedProject();
+  fs.mkdirSync(pinned, { recursive: true });
+  const res = plansGit.ensurePinned(web, { target: "main" });
+  assert.strictEqual(res.ok, false);
+  assert.match(res.error, /not a git worktree of this repository/);
+});
+
+test("claimPinned: switches the pinned worktree to a new task branch from the target", () => {
+  const { web, pinned, workdir } = makePinnedProject();
+  const res = plansGit.claimPinned(web, "100-slug", { branch: "web/feature/100-slug", target: "main" });
+  assert.strictEqual(res.ok, true, JSON.stringify(res));
+  assert.strictEqual(res.workdir, workdir);
+  assert.strictEqual(gitOk(pinned, "branch", "--show-current"), "web/feature/100-slug");
+});
+
+test("claimPinned: checks out an existing task branch (e.g. reviewing a task executed elsewhere)", () => {
+  const { top, web, pinned } = makePinnedProject();
+  gitOk(top, "branch", "web/feature/101-old", "main");
+  const res = plansGit.claimPinned(web, "101-old", { branch: "web/feature/101-old", target: "main" });
+  assert.strictEqual(res.ok, true, JSON.stringify(res));
+  assert.strictEqual(gitOk(pinned, "branch", "--show-current"), "web/feature/101-old");
+});
+
+test("claimPinned: re-claiming by the task that holds it is a no-op resume", () => {
+  const { web, pinned, workdir } = makePinnedProject();
+  plansGit.claimPinned(web, "100-slug", { branch: "web/feature/100-slug", target: "main" });
+  writeTask(web, "100-slug", { Status: "in-progress", Branch: "web/feature/100-slug", Worktree: workdir });
+  fs.writeFileSync(path.join(pinned, "wip.txt"), "in flight\n");
+  const res = plansGit.claimPinned(web, "100-slug", { branch: "web/feature/100-slug", target: "main" });
+  assert.strictEqual(res.ok, true, JSON.stringify(res));
+  assert.strictEqual(fs.existsSync(path.join(pinned, "wip.txt")), true);
+});
+
+test("claimPinned: refuses while another task holds the pinned worktree", () => {
+  const { web, workdir } = makePinnedProject();
+  plansGit.claimPinned(web, "100-slug", { branch: "web/feature/100-slug", target: "main" });
+  writeTask(web, "100-slug", { Status: "review", Branch: "web/feature/100-slug", Worktree: workdir });
+  const res = plansGit.claimPinned(web, "102-next", { branch: "web/feature/102-next", target: "main" });
+  assert.strictEqual(res.ok, false);
+  assert.match(res.error, /held by task #100/);
+});
+
+test("claimPinned: refuses uncommitted changes and a branch that belongs to no task", () => {
+  const { web, pinned } = makePinnedProject();
+  plansGit.ensurePinned(web, { target: "main" });
+  fs.writeFileSync(path.join(pinned, "hack.txt"), "x\n");
+  let res = plansGit.claimPinned(web, "100-slug", { branch: "web/feature/100-slug", target: "main" });
+  assert.strictEqual(res.ok, false);
+  assert.match(res.error, /uncommitted changes/);
+  fs.rmSync(path.join(pinned, "hack.txt"));
+  gitOk(pinned, "switch", "-q", "-c", "web/fix/hotfix");
+  res = plansGit.claimPinned(web, "100-slug", { branch: "web/feature/100-slug", target: "main" });
+  assert.strictEqual(res.ok, false);
+  assert.match(res.error, /on branch web\/fix\/hotfix/);
+});
+
+test("releasePinned: returns the worktree to the target, detached; refuses uncommitted changes", () => {
+  const { top, web, pinned } = makePinnedProject();
+  plansGit.claimPinned(web, "100-slug", { branch: "web/feature/100-slug", target: "main" });
+  fs.writeFileSync(path.join(pinned, "dirty.txt"), "x\n");
+  let res = plansGit.releasePinned(web, { target: "main" });
+  assert.strictEqual(res.ok, false);
+  assert.match(res.error, /uncommitted changes/);
+  fs.rmSync(path.join(pinned, "dirty.txt"));
+  res = plansGit.releasePinned(web, { target: "main" });
+  assert.strictEqual(res.ok, true, JSON.stringify(res));
+  assert.strictEqual(run(pinned, "symbolic-ref", "-q", "HEAD").status, 1, "detached");
+  assert.strictEqual(gitOk(pinned, "rev-parse", "HEAD"), gitOk(top, "rev-parse", "main"));
+  gitOk(top, "branch", "-D", "web/feature/100-slug");
+});
+
+test("ensurePinned: links .plans (and worktree_links) into the workdir, idempotently", () => {
+  const { web, workdir } = makePinnedProject({ worktree_links: ["fixtures"] });
+  fs.mkdirSync(path.join(web, "fixtures"));
+  plansGit.ensurePinned(web, { target: "main" });
+  plansGit.ensurePinned(web, { target: "main" });
+  assert.strictEqual(fs.readlinkSync(path.join(workdir, ".plans")), path.join(web, ".plans"));
+  assert.strictEqual(fs.readlinkSync(path.join(workdir, "fixtures")), path.join(web, "fixtures"));
 });

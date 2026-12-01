@@ -19,9 +19,14 @@
 //                                                    worktrees_dir, and with a stem also
 //                                                    worktree, workdir, plans_link,
 //                                                    plans_target
-//   node plans-git.js execution-config               print `worktree: off|default|required`
-//                                                    and `keep: true|false` (the optional
-//                                                    `execution` config key)
+//   node plans-git.js execution-config               print `worktree: off|default|required|pinned`,
+//                                                    `keep: true|false` and `path: <pinned path>`
+//                                                    (the optional `execution` config key)
+//   node plans-git.js pinned-ensure [--target <b>]   create the pinned worktree if missing
+//   node plans-git.js pinned-claim <NNN-slug> --branch <b> [--target <b>]
+//                                                    switch the pinned worktree to a task's branch
+//   node plans-git.js pinned-release [--target <b>]  switch it back to <b>, detached
+//                                                    (each ends with one `OK: …` or `Error: …` line)
 //   node plans-git.js worktree-setup <NNN-slug> [--branch <b>]
 //                                                    run the optional `worktree_setup`
 //                                                    command inside the task's worktree;
@@ -138,6 +143,44 @@ try {
     const ex = plansGit.readExecutionConfig(root);
     console.log(`worktree: ${ex.worktree}`);
     console.log(`keep: ${ex.keep}`);
+    console.log(`path: ${ex.path || ""}`);
+    if (ex.worktree === "pinned") {
+      const l = plansGit.pinnedLayout(root);
+      console.log(`pinned_worktree: ${l.worktree}`);
+      console.log(`pinned_workdir: ${l.workdir}`);
+    }
+    if (ex.warning) console.log(`Warning: ${ex.warning}`);
+  } else if (subcommand === "pinned-ensure" || subcommand === "pinned-claim" || subcommand === "pinned-release") {
+    const flag = (name) => {
+      const i = args.indexOf(name);
+      return i >= 0 ? args[i + 1] : undefined;
+    };
+    const target = flag("--target");
+    const where = root || process.cwd();
+    const report = (res, ok) => {
+      if (res.setup && res.setup.ran) {
+        if (res.setup.ok) console.log(`OK: worktree setup finished in ${res.setup.seconds}s (log: ${res.setup.logPath})`);
+      }
+      printWarnings(res.warnings);
+      for (const line of (res.setup && res.setup.tail) || []) console.log(`  | ${line}`);
+      console.log(res.ok ? `OK: ${ok}` : `Error: ${res.error}`);
+    };
+    if (subcommand === "pinned-ensure") {
+      const res = plansGit.ensurePinned(where, { target });
+      report(res, `pinned worktree ${res.worktree}${res.created ? " (created)" : ""}`);
+    } else if (subcommand === "pinned-claim") {
+      const stem = args[0] && !args[0].startsWith("--") ? args[0] : null;
+      const branch = flag("--branch");
+      if (!stem || !branch) {
+        console.log("Error: pinned-claim needs <NNN-slug> --branch <branch> [--target <branch>]");
+      } else {
+        const res = plansGit.claimPinned(where, stem, { branch, target });
+        report(res, `pinned worktree ${res.worktree} on ${res.branch} (workdir: ${res.workdir})`);
+      }
+    } else {
+      const res = plansGit.releasePinned(where, { target });
+      report(res, res.target ? `pinned worktree ${res.worktree} released to ${res.target} (detached)` : `pinned worktree ${res.worktree} does not exist — nothing to release`);
+    }
   } else if (subcommand === "worktree-setup") {
     const stem = args[0] && !args[0].startsWith("--") ? args[0] : null;
     const bi = args.indexOf("--branch");
@@ -186,7 +229,7 @@ try {
     }
   } else {
     console.log(
-      `Warning: unknown plans-git subcommand "${subcommand || ""}" (expected commit, sync, renumber, mode, is-plans-branch, branch-name, worktree-path, worktree-layout, execution-config, worktree-setup, init-branch, migrate, join, or bootstrap)`
+      `Warning: unknown plans-git subcommand "${subcommand || ""}" (expected commit, sync, renumber, mode, is-plans-branch, branch-name, worktree-path, worktree-layout, execution-config, worktree-setup, pinned-ensure, pinned-claim, pinned-release, init-branch, migrate, join, or bootstrap)`
     );
   }
 } catch (err) {
