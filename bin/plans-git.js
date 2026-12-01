@@ -19,6 +19,14 @@
 //                                                    worktrees_dir, and with a stem also
 //                                                    worktree, workdir, plans_link,
 //                                                    plans_target
+//   node plans-git.js execution-config               print `worktree: off|default|required`
+//                                                    and `keep: true|false` (the optional
+//                                                    `execution` config key)
+//   node plans-git.js worktree-setup <NNN-slug> [--branch <b>]
+//                                                    run the optional `worktree_setup`
+//                                                    command inside the task's worktree;
+//                                                    prints `Skipped: …`, `OK: …`, or a
+//                                                    `Warning: …` plus `  | ` log-tail lines
 //
 // Setup (run from the project root — the current directory is the root):
 //
@@ -126,6 +134,23 @@ try {
       }
       for (const [k, v] of lines) console.log(`${k}: ${v}`);
     }
+  } else if (subcommand === "execution-config") {
+    const ex = plansGit.readExecutionConfig(root);
+    console.log(`worktree: ${ex.worktree}`);
+    console.log(`keep: ${ex.keep}`);
+  } else if (subcommand === "worktree-setup") {
+    const stem = args[0] && !args[0].startsWith("--") ? args[0] : null;
+    const bi = args.indexOf("--branch");
+    const branch = bi >= 0 ? args[bi + 1] : undefined;
+    if (!stem) {
+      console.log("Warning: plans-git worktree-setup needs <NNN-slug>");
+    } else {
+      const res = plansGit.runWorktreeSetup(root || process.cwd(), stem, { branch });
+      if (!res.ran && !res.warnings.length) console.log(`Skipped: ${res.reason}`);
+      else if (res.ok) console.log(`OK: worktree setup finished in ${res.seconds}s (log: ${res.logPath})`);
+      printWarnings(res.warnings);
+      for (const line of res.tail || []) console.log(`  | ${line}`);
+    }
   } else if (subcommand === "is-plans-branch") {
     console.log(plansGit.isPlansBranch(args[0] || "", root) ? "yes" : "no");
   } else if (subcommand === "bootstrap") {
@@ -161,7 +186,7 @@ try {
     }
   } else {
     console.log(
-      `Warning: unknown plans-git subcommand "${subcommand || ""}" (expected commit, sync, renumber, mode, is-plans-branch, branch-name, worktree-path, worktree-layout, init-branch, migrate, join, or bootstrap)`
+      `Warning: unknown plans-git subcommand "${subcommand || ""}" (expected commit, sync, renumber, mode, is-plans-branch, branch-name, worktree-path, worktree-layout, execution-config, worktree-setup, init-branch, migrate, join, or bootstrap)`
     );
   }
 } catch (err) {

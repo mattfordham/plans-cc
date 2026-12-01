@@ -60,6 +60,7 @@ These rules bind every invocation. They are not subject to your judgment about t
 - **`--base` flag extraction** (before everything else) — if `$ARGUMENTS` contains the literal token `--base` followed by a branch name, or the single token `--base=<branch>`, store the name as `capture_base` and strip the flag and its value before any other parsing (so `feature/x` is never mistaken for a description word or a keyword). Case-sensitive, no synonyms, no bare `base` keyword.
   - Valid **only with an auto-capture description** — it is handed to plan-capture, which writes `**Base:**` into the new task's header (see plan-capture step 2). If the remaining arguments turn out to be task IDs, error: `--base only applies when capturing a new task. To set the base of an existing task, edit its **Base:** header line or use /plan-discuss NNN.` and stop — never rewrite the base of an existing task, which may already be branched from somewhere else.
   - The flag is the ONLY argument-level way to set a base. Never infer one from the description, the current checkout, or other tasks.
+- **No-worktree keyword detection** (before everything below, because it contains the word `worktree`) — set `no_worktree = true` if `$ARGUMENTS` contains `no-worktree` or `no worktree` (case-insensitive), and strip it. It only matters when the `execution` config key makes worktrees the default (see **Execution defaults** below); otherwise it is a no-op. Combining it with `worktree`, `yolo` or `keep` is a contradiction: error `no-worktree conflicts with worktree/yolo/keep — pick one.` and stop.
 - **Worktree keyword detection** (first) — set `worktree_mode = true` if `$ARGUMENTS` contains any of (case-insensitive): `worktree`, `use worktree`, `with worktree`
   - Strip worktree keywords from `$ARGUMENTS` before further parsing
   - `worktree_mode = true` implies `branch_mode = true` (worktrees always use branches)
@@ -93,6 +94,11 @@ These rules bind every invocation. They are not subject to your judgment about t
 
   **Disambiguation:** If the argument contains both a task ID and additional non-numeric text, check whether the text matches a step filter pattern before assuming it's a task description. For example, `1 first 3 steps` → task ID 001 with step filter, NOT a description. The presence of a leading numeric token followed by step-filter language should be parsed as ID + filter.
 
+- **Execution defaults** (after all keyword detection; see the **Execution defaults** contract in CLAUDE.md) — run `node ~/.claude/plans-cc/plans-git.js execution-config`. It prints `worktree: off|default|required` and `keep: true|false`. **`worktree: off` and `keep: false` (the key is absent, or the helper is missing) ⇒ change nothing — today's behavior exactly.** Otherwise:
+  - `worktree: default` — unless `no_worktree` is set, set `worktree_mode = true` and `branch_mode = true`.
+  - `worktree: required` — set `worktree_mode = true` and `branch_mode = true`. If `no_worktree` is set, error `This project requires worktree execution (execution.worktree = "required" in .plans/config.json); no-worktree is not allowed.` and stop.
+  - `keep: true` — if `worktree_mode` is true (by keyword or default), set `keep_mode = true`.
+  - When anything was applied, print one line: `Execution defaults: worktree[ + keep] (from .plans/config.json)`.
 - **Determine argument type** — after removing worktree/branch/step-filter tokens, examine what remains:
   - If ALL remaining tokens are numeric → task IDs. Zero-pad each to 3 digits. Deduplicate.
   - If ANY remaining token is non-numeric → the entire remaining string (including any numbers) is a **task description** for auto-capture. Set `auto_capture = true`.
@@ -128,6 +134,8 @@ These rules bind every invocation. They are not subject to your judgment about t
 - `/plan-execute Fix bug branch discuss` → auto-capture, clarifying gate, then execute on a git branch
 - `/plan-execute Fix badge count --base feature/notification-badges yolo` → auto-capture with `**Base:** feature/notification-badges`, then run autonomously on a worktree branched from that base
 - `/plan-execute 5 --base feature/x` → error: `--base` only applies to a new capture
+- `/plan-execute 4` with `"execution": {"worktree": "default", "keep": true}` → runs as `/plan-execute 4 worktree keep`
+- `/plan-execute 4 no-worktree` with `"execution": {"worktree": "default"}` → today's behavior (asks about a branch, runs in the current checkout); with `"required"` → error
 
 ## Steps
 
@@ -152,11 +160,13 @@ These rules bind every invocation. They are not subject to your judgment about t
    - Strip keep keywords from `$ARGUMENTS`. `keep` composes with `worktree` / `yolo` (e.g. `worktree keep`, `yolo keep`).
    - Check for branch keywords/phrases (see Arguments section) → store as `branch_mode` flag (true/false)
    - Strip branch keywords from `$ARGUMENTS`
+   - (`no-worktree` was detected and stripped before the worktree keywords — see Arguments section.)
    - Check for step filter (see Arguments section) → store as `step_filter` (or null if none found)
      - Check explicit patterns first: `steps? N`, `steps N-M`, `steps N,M,P`, `steps N-M,P`
      - Then check natural language patterns: `first/last/next N steps`, `first/last/next batch`, `the [topic] steps`, `up to step N`, `from step N`, `starting at step N`, `everything after step N`
      - Strip matched step filter text from `$ARGUMENTS`
    - Check for the `discuss` keyword (see Arguments section) → store as `discuss_mode` flag (true/false). It is a per-token, case-insensitive flag — set `discuss_mode = true` if any remaining token is `discuss`, then strip that token from `$ARGUMENTS`. `discuss` composes with `worktree` / `branch` / `yolo`.
+   - Apply the **Execution defaults** (see Arguments section): `node ~/.claude/plans-cc/plans-git.js execution-config`; absent key ⇒ nothing changes. Record `execution_worktree` (`off` / `default` / `required`) for steps 6 and 7c.
    - Examine remaining tokens:
      - If ALL remaining tokens are numeric → task IDs. Zero-pad each to 3 digits, deduplicate → store as `task_ids` list. Set `auto_capture = false`.
      - If ANY remaining token is non-numeric AND `step_filter` is NOT set → the entire remaining string is a task description. Set `auto_capture = true`. Store as `capture_description`.
@@ -335,6 +345,7 @@ These rules bind every invocation. They are not subject to your judgment about t
        - If the task has a `**Worktree:**` field:
          - If the path exists: **auto-detect and reuse it** — set execution working directory to that path, set `worktree_mode = true` and `branch_mode = true`, and print `Resuming task #NNN inside kept worktree at [path].` Do NOT present the current-dir/new-worktree question (the kept worktree is the answer). If the task also has a `**Repos:**` field, set `multi_repo_mode = true` and parse it to restore `relevant_repos`.
          - If the path does NOT exist: warn `Kept worktree path no longer exists. Falling back to current directory or a new worktree.`, remove the stale `**Worktree:**` line from the task file (and `**Repos:**` line if present), then fall through to the question below.
+       - **If there is NO live `**Worktree:**` field and `worktree_mode` is already true** (set by a keyword or by the **Execution defaults** in step 2), do not ask — create a new worktree. With `execution_worktree = required` this is the only path: never resume in the current directory.
        - **If there is NO live `**Worktree:**` field** (the default — task reviewed in main), use `AskUserQuestion` to ask if user wants worktree or current directory:
          - Header: "Resume review"
          - Question: "Task #NNN is in review. Resume execution in current directory or create a new worktree?"
@@ -423,6 +434,7 @@ These rules bind every invocation. They are not subject to your judgment about t
         - When `**Base:**` is absent, `target` IS the default branch and every command below is byte-for-byte unchanged from today.
         - **Plans-branch guard** (only when `**Base:**` is present and non-empty, and applies to both the single-repo path and the multi-repo per-repo resolution above). Run this before any checkout, branch creation, or create-if-missing. When `node ~/.claude/plans-cc/plans-git.js mode` prints `branch` and `node ~/.claude/plans-cc/plans-git.js is-plans-branch <target>` prints `yes`, STOP with `Error: <target> is the plans branch — the plans branch can never be a base or merge target. Fix the task's **Base:** header.` Leave the task status unchanged, create no branch or worktree, and end with `🔴 BLOCKED · Task #NNN — **Base:** is the plans branch`. The reason is the *plans branch is never a merge target, a `**Base:**`, or an execution branch* invariant in CLAUDE.md → **Plans storage mode**: branching code from the orphan plans branch, or checking it out in the code repo while it is already checked out at `.plans`, would corrupt both. In any other mode, or when the helper is missing, skip the guard; no plans branch exists, so a branch that happens to be named `plans` is ordinary code. When `**Base:**` is absent, nothing here runs.
       - **Pre-switch off other in-progress task branches** (single-repo path only):
+        - **Skip this entirely when `worktree_mode` is true AND `execution_worktree` is `default` or `required`.** The worktree is branched explicitly from `target` (step 7e), so the main checkout's current branch is irrelevant — and with worktree execution configured, the main checkout is treated as shared and must never be switched. When the `execution` key is absent, this bullet is unchanged from today.
         - Get current branch: `git rev-parse --abbrev-ref HEAD`
         - Scan `.plans/pending/*.md` for files with `Status: in-progress` (excluding the task being started)
         - For each, extract the `**Branch:**` field value (if present)
@@ -473,6 +485,11 @@ These rules bind every invocation. They are not subject to your judgment about t
           ln -s [project-root]/[entry] [worktree-path]/[entry]
           ```
           Skip (and report in one line) any entry that does not exist at the project root — a stale config entry is a warning, never a failure. Report the links created so the user can see what the worktree actually has.
+      5c. **Run the configured `worktree_setup` command** (see the `worktree_setup` contract in CLAUDE.md), after the links so the command can use them:
+          ```bash
+          node ~/.claude/plans-cc/plans-git.js worktree-setup NNN-slug --branch [branch-name]
+          ```
+          It prints `Skipped: no worktree_setup configured` when the key is absent — say nothing in that case (today's behavior). Otherwise relay its `OK: …` line, or its `Warning: …` line and `  | ` log-tail lines. A failed or timed-out setup is a **warning, never a stop**: continue execution, and mention the log path so the executor (and the user) can see what the worktree is missing. Never run the configured command yourself instead of the helper.
       6. Add metadata to task file: `**Worktree:** [absolute-worktree-path]` (below the Branch line) — this is `[worktree-path]`, so every skill that `cd`s into the recorded worktree lands in the project root's directory and resolves the same `.plans`
       7. Set execution working directory to `[worktree-path]` for all subsequent steps
 
@@ -501,6 +518,7 @@ These rules bind every invocation. They are not subject to your judgment about t
       4. Symlink `.plans/`: `ln -s ../../.plans .worktrees/NNN-slug/.plans`
          - Branch mode cannot apply here. A multi-repo parent is not a git repo, so its storage mode is always `none` (CLAUDE.md → **Plans storage mode**), and this symlink is unchanged.
       4b. **Symlink the configured `worktree_links` directories.** Step 3 already symlinks every non-git immediate subdirectory of the parent, so parent-level gitignored dirs are usually covered. `worktree_links` adds the entries that are NOT parent-level immediate subdirectories — most importantly a gitignored dir that lives *inside a sub-repo* (e.g. `ensemble_website/design-system`), which no rule above reaches. For each `worktree_links` entry, resolve it relative to the project root, and if it exists and is not already present in the corresponding place in the worktree tree, symlink it to the absolute source path. Absent key ⇒ do nothing.
+      4c. **Run the configured `worktree_setup` command** — exactly as single-repo step 5c (`node ~/.claude/plans-cc/plans-git.js worktree-setup NNN-slug --branch [branch-name]`). For a multi-repo parent it runs in `.worktrees/NNN-slug/` (the execution root). Absent key ⇒ `Skipped: …`, say nothing.
       5. Ensure `.worktrees/` is in `.gitignore` for each relevant repo AND in the parent directory's `.gitignore`:
          - For each repo: read `[repo]/.gitignore`, append `.worktrees/` if not present
          - For parent: read `.gitignore`, append `.worktrees/` if not present

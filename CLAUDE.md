@@ -329,7 +329,7 @@ Every skill that commits `.plans/` does it through ONE shared helper — `node ~
 
 **Setup subcommands** (cwd is the project root — no discovery walk, like `/plan-init`): `init-branch` (fresh orphan worktree at `.plans` via `git worktree add --orphan`, with an `mktree`/`commit-tree` fallback for git < 2.42), `migrate` (moves an existing `.plans` to `.plans.bak-<ts>`, creates the worktree, copies the files back, and deletes the backup **only** after file counts and sha1 checksums match), and `join` (fetches `<remote>/<branch>`, checks it out as the `.plans` worktree with upstream set, and ensures the slashless `.plans` line in the outer `.gitignore`). All take `[--branch <b>] [--remote <r>]`; `init-branch`/`migrate` also take `--no-push`. All three refuse when the root is not a git repo, add `.plans` to `.git/info/exclude` (so it stays ignored on old code branches whose `.gitignore` lacks it), set the merge driver, and keep empty plan directories alive with `.gitkeep`. `init-branch`/`migrate` scaffold the branch's `.gitattributes` + `.gitignore`, write `git_commits: true` plus the `sync` key (announcing it if `git_commits` was `false`), commit, and `push -u` (offline is a warning). Output: announcements, then `Warning:` lines, then exactly ONE final line the skill branches on — `OK: .plans is on branch <b> (pushed to <r>/<b>|not pushed)`, ``OK: .plans is attached to <r>/<b>[; added `.plans` to .gitignore (commit it)]``, or `Error: <reason>` (a migrate failure after the move ends `— backup kept at <path>`). Still exit code 0. `/plan-init` is the only skill caller (`branch` argument, step 1.5 join, step-7 option 3).
 
-**Remote bootstrap & helpers.** `bootstrap [--branch <b>] [--remote <r>]` is the idempotent entry point for a fresh or ephemeral clone (a claude.ai/code session's SessionStart hook — see README "Remote sessions"); unlike the setup subcommands it runs from anywhere inside the clone (discovery, falling back to the git toplevel). It runs `git worktree prune`, then: branch mode → `sync`; `.plans` missing or empty → `join`; a plain local/inline `.plans/` → refuses. It prints **nothing on stdout** (SessionStart stdout is injected into Claude's context) — every line goes to stderr, ending with ONE final line: ``OK: .plans is attached to <r>/<b>[; added `.plans` to .gitignore (commit it)]``, `OK: .plans synced with <r>/<b>`, `Skipped: <reason>` (not a git repo, no remote, no plans branch on the remote, remote unreachable — so offline degrades quietly; an already-attached `.plans` whose sync can't reach the remote also ends in `Skipped: <r> unreachable`, emitting its sync `Warning:` line first — it NEVER claims `OK: … synced`, which would be a false success), or `Error: local .plans/ exists, run /plan-init branch to convert`. Exit 0. `is-plans-branch <name>` prints `yes`/`no` — whether `<name>` (bare, `refs/heads/`, or `<r>/`-prefixed) is the configured `sync.branch` (default `plans`), the branch actually checked out at `.plans`, or (branch mode) the branch of any other `.plans` worktree in the same repository (nested roots); the **Base:** guards use it. `branch-name`, `worktree-path` and `worktree-layout` compute task branch names and worktree paths — see **Nested project roots**.
+**Remote bootstrap & helpers.** `bootstrap [--branch <b>] [--remote <r>]` is the idempotent entry point for a fresh or ephemeral clone (a claude.ai/code session's SessionStart hook — see README "Remote sessions"); unlike the setup subcommands it runs from anywhere inside the clone (discovery, falling back to the git toplevel). It runs `git worktree prune`, then: branch mode → `sync`; `.plans` missing or empty → `join`; a plain local/inline `.plans/` → refuses. It prints **nothing on stdout** (SessionStart stdout is injected into Claude's context) — every line goes to stderr, ending with ONE final line: ``OK: .plans is attached to <r>/<b>[; added `.plans` to .gitignore (commit it)]``, `OK: .plans synced with <r>/<b>`, `Skipped: <reason>` (not a git repo, no remote, no plans branch on the remote, remote unreachable — so offline degrades quietly; an already-attached `.plans` whose sync can't reach the remote also ends in `Skipped: <r> unreachable`, emitting its sync `Warning:` line first — it NEVER claims `OK: … synced`, which would be a false success), or `Error: local .plans/ exists, run /plan-init branch to convert`. Exit 0. `is-plans-branch <name>` prints `yes`/`no` — whether `<name>` (bare, `refs/heads/`, or `<r>/`-prefixed) is the configured `sync.branch` (default `plans`), the branch actually checked out at `.plans`, or (branch mode) the branch of any other `.plans` worktree in the same repository (nested roots); the **Base:** guards use it. `branch-name`, `worktree-path` and `worktree-layout` compute task branch names and worktree paths — see **Nested project roots**. `execution-config` and `worktree-setup` serve the **Execution defaults** and **Worktree setup** contracts.
 
 **Dashboard read.** `syncStatus(root)` (`lib/plans-git.js`) is the read-only consumer behind the terminal dashboard's `plans:` header line — no fetch, no `.git-lock`, no writes, never throws; `ahead`/`behind` are against the local tracking ref, so `behind` is as of the last fetch.
 
@@ -428,6 +428,68 @@ project root) to symlink into each newly created worktree:
 degrading. A missing input that produces a plausible artifact is worse than one that errors,
 because a build from nothing still typechecks, lints, and returns HTTP 200, and therefore
 **reports as a clean success.** Verifying the build is not verifying the inputs.
+
+### Execution defaults (`execution`) — cross-skill contract
+
+Worktree isolation is opt-in per invocation (`worktree`, `keep`, `yolo`). When several agents
+or people share one main checkout — parallel sessions on a monorepo, say — a single forgotten
+keyword runs `git checkout -b` in that shared checkout and moves everyone else's files. An
+optional `execution` object in `.plans/config.json` makes worktree execution the default:
+
+```json
+"execution": { "worktree": "default", "keep": true }
+```
+
+- `worktree: "default"` — every `/plan-execute` (and `/plan-capture … go`) runs as if `worktree`
+  were given; `no-worktree` (or `no worktree`) opts a single run out.
+- `worktree: "required"` — the same, but `no-worktree` is an error, the review-resume question
+  never offers the current directory, and nothing runs in the main checkout.
+- `keep: true` — a worktree run also keeps its worktree (as `keep`), so it is reviewed in place
+  and torn down by `/plan-complete`.
+- With `worktree` set to `default`/`required`, plan-execute step 7c's **pre-switch** (which
+  checks out the target in the main checkout when it sits on another task's branch) is skipped:
+  the worktree is branched explicitly from the target, and the main checkout is treated as shared.
+- Read defensively, per field, by `plans-git.js execution-config` (prints `worktree: …` and
+  `keep: …`). Unknown values read as absent. **Absent ⇒ `worktree: off`, `keep: false` — today's
+  behavior exactly**, byte-identical. Not seeded by `/plan-init`.
+- Call sites: `plan-execute` step 2 (applied after keyword detection; also reached by
+  `plan-capture`'s auto-execute), step 6 (review-resume question), step 7c (pre-switch).
+  `plan-spawn` always uses worktrees and ignores the key.
+
+### Worktree setup (`worktree_setup`) — cross-skill contract
+
+`worktree_links` shares *inputs*; it deliberately never shares per-checkout build state
+(`node_modules/`, build directories, virtualenvs), so a fresh worktree starts without it. An
+optional `worktree_setup` key names a shell command that prepares each new execution worktree:
+
+```json
+"worktree_setup": "./scripts/worktree-setup.sh"
+"worktree_setup": { "command": "npm ci", "timeout_seconds": 600 }
+```
+
+- Run by `plans-git.js worktree-setup NNN-slug [--branch <b>]`, **after** the `.plans` and
+  `worktree_links` symlinks exist, through the shell, with cwd = the worktree's **workdir** (the
+  project root's directory inside the worktree — so a nested root's command is relative to that
+  root, like `worktree_links`). It runs the worktree's own checked-out copy of any script.
+- Environment: `PLANS_ROOT` and `PLANS_TOPLEVEL` (the main checkout's project root and git
+  toplevel — for reusing caches or downloads that live there), `PLANS_WORKTREE`,
+  `PLANS_WORKDIR`, `PLANS_TASK` (the `NNN-slug` stem) and `PLANS_BRANCH`.
+- Output goes to a log, never to the conversation: `<repo>/.git/worktrees/<name>/plans-setup.log`
+  (git deletes it with the worktree, and it never shows up under `.worktrees/` for
+  `/plan-cleanup` to flag); for a multi-repo parent, `<os tmpdir>/plans-cc/<name>.setup.log`.
+- `timeout_seconds` defaults to 900. On timeout the shell is killed; processes it started in
+  the background may outlive it. The helper prints `Skipped: no worktree_setup configured`,
+  `OK: worktree setup finished in Ns (log: …)`, or `Warning: worktree_setup failed (exit N) — log: …`
+  (or `timed out after Ns`) followed by up to 20 `  | ` log-tail lines. **A failure is a warning,
+  never a stop** — same discipline as a stale `worktree_links` entry; the skill relays it and
+  carries on. Exit code is always 0.
+- **It executes a command from `.plans/config.json`.** In branch storage mode that file arrives
+  via `sync` from the remote, so anyone who can push the plans branch can change what runs —
+  the same trust as a repo's npm scripts or Makefile. Keep it to a script tracked in the code
+  repo where it is reviewed.
+- **Absent or malformed ⇒ nothing runs** (today's behavior). Not seeded by `/plan-init`.
+- Call sites: `plan-execute` 7e.5c (single-repo) and 4c (multi-repo), `plan-spawn` b.6,
+  `plan-review`'s on-demand worktree (it follows execute 7e).
 
 ### Resolve target branch (cross-skill contract)
 

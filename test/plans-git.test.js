@@ -1241,3 +1241,156 @@ test("worktreeLayout: without a stem it reports only the root placement", () => 
   assert.strictEqual(l.worktree, undefined);
   assert.strictEqual(l.workdir, undefined);
 });
+
+// --- execution defaults (`execution`) ---
+
+test("readExecutionConfig: absent key gives today's behavior (no worktree default, no keep)", () => {
+  const root = makeBranchModeProject();
+  assert.deepStrictEqual(plansGit.readExecutionConfig(root), { worktree: "off", keep: false });
+  assert.deepStrictEqual(plansGit.readExecutionConfig(null), { worktree: "off", keep: false });
+});
+
+test("readExecutionConfig: reads worktree default/required and keep", () => {
+  const a = path.join(tmpRoot, "a");
+  writeConfig(path.join(a, ".plans"), { execution: { worktree: "default", keep: true } });
+  assert.deepStrictEqual(plansGit.readExecutionConfig(a), { worktree: "default", keep: true });
+  const b = path.join(tmpRoot, "b");
+  writeConfig(path.join(b, ".plans"), { execution: { worktree: " Required " } });
+  assert.deepStrictEqual(plansGit.readExecutionConfig(b), { worktree: "required", keep: false });
+});
+
+test("readExecutionConfig: malformed values read as absent, per field", () => {
+  const cases = [
+    [{ execution: "worktree" }, { worktree: "off", keep: false }],
+    [{ execution: [] }, { worktree: "off", keep: false }],
+    [{ execution: { worktree: true, keep: "yes" } }, { worktree: "off", keep: false }],
+    [{ execution: { worktree: "always", keep: true } }, { worktree: "off", keep: true }],
+  ];
+  for (const [config, expected] of cases) {
+    const root = path.join(tmpRoot, `p${Math.random().toString(36).slice(2)}`);
+    writeConfig(path.join(root, ".plans"), config);
+    assert.deepStrictEqual(plansGit.readExecutionConfig(root), expected, JSON.stringify(config));
+  }
+});
+
+// --- worktree setup (`worktree_setup`) ---
+
+test("readWorktreeSetup: absent or malformed is null; a string or {command} is accepted", () => {
+  const cases = [
+    [{}, null],
+    [{ worktree_setup: "" }, null],
+    [{ worktree_setup: "   " }, null],
+    [{ worktree_setup: 42 }, null],
+    [{ worktree_setup: { timeout_seconds: 5 } }, null],
+    [{ worktree_setup: "./setup.sh" }, { command: "./setup.sh", timeoutSeconds: 900 }],
+    [{ worktree_setup: { command: "make deps", timeout_seconds: 60 } }, { command: "make deps", timeoutSeconds: 60 }],
+    [{ worktree_setup: { command: "make deps", timeout_seconds: -1 } }, { command: "make deps", timeoutSeconds: 900 }],
+    [{ worktree_setup: { command: "make deps", timeout_seconds: "60" } }, { command: "make deps", timeoutSeconds: 900 }],
+  ];
+  for (const [config, expected] of cases) {
+    const root = path.join(tmpRoot, `p${Math.random().toString(36).slice(2)}`);
+    writeConfig(path.join(root, ".plans"), config);
+    assert.deepStrictEqual(plansGit.readWorktreeSetup(root), expected, JSON.stringify(config));
+  }
+});
+
+// An execution worktree for `stem`, created exactly where plan-execute puts it.
+function addTaskWorktree(root, stem, branch) {
+  const l = plansGit.worktreeLayout(root, stem);
+  gitOk(l.toplevel, "worktree", "add", "-q", l.worktree, "-b", branch);
+  return l;
+}
+
+function setConfigKey(root, key, value) {
+  const file = path.join(root, ".plans", "config.json");
+  const config = JSON.parse(fs.readFileSync(file, "utf8"));
+  config[key] = value;
+  fs.writeFileSync(file, JSON.stringify(config, null, 2) + "\n");
+}
+
+test("runWorktreeSetup: without worktree_setup it does nothing", () => {
+  const root = makeBranchModeProject();
+  addTaskWorktree(root, "001-x", "feature/001-x");
+  const res = plansGit.runWorktreeSetup(root, "001-x");
+  assert.strictEqual(res.ran, false);
+  assert.strictEqual(res.reason, "no worktree_setup configured");
+  assert.deepStrictEqual(res.warnings, []);
+});
+
+test("runWorktreeSetup: runs in the workdir with PLANS_* env describing the task", () => {
+  const { top, web } = makeNestedProject();
+  setConfigKey(
+    web,
+    "worktree_setup",
+    'printf "%s\\n" "$PWD" "$PLANS_ROOT" "$PLANS_TOPLEVEL" "$PLANS_WORKTREE" "$PLANS_WORKDIR" "$PLANS_TASK" "$PLANS_BRANCH" > ../env.txt'
+  );
+  const l = addTaskWorktree(web, "100-slug", "web/feature/100-slug");
+  const res = plansGit.runWorktreeSetup(web, "100-slug");
+  assert.strictEqual(res.ran, true);
+  assert.strictEqual(res.ok, true, JSON.stringify(res));
+  const env = fs.readFileSync(path.join(l.worktree, "packages", "env.txt"), "utf8").trim().split("\n");
+  assert.deepStrictEqual(env, [l.workdir, web, top, l.worktree, l.workdir, "100-slug", "web/feature/100-slug"]);
+});
+
+test("runWorktreeSetup: an explicit branch overrides the detected one", () => {
+  const root = makeBranchModeProject();
+  setConfigKey(root, "worktree_setup", 'echo "$PLANS_BRANCH" > branch.txt');
+  const l = addTaskWorktree(root, "001-x", "feature/001-x");
+  plansGit.runWorktreeSetup(root, "001-x", { branch: "custom/name" });
+  assert.strictEqual(fs.readFileSync(path.join(l.workdir, "branch.txt"), "utf8").trim(), "custom/name");
+});
+
+test("runWorktreeSetup: logs to the worktree's git admin dir, so removing the worktree removes the log", () => {
+  const root = makeBranchModeProject();
+  setConfigKey(root, "worktree_setup", "echo hello-from-setup");
+  const l = addTaskWorktree(root, "001-x", "feature/001-x");
+  const res = plansGit.runWorktreeSetup(root, "001-x");
+  assert.ok(res.logPath.startsWith(path.join(root, ".git", "worktrees")), res.logPath);
+  assert.match(fs.readFileSync(res.logPath, "utf8"), /hello-from-setup/);
+  assert.strictEqual(fs.readdirSync(path.join(root, ".worktrees")).join(","), "001-x");
+  gitOk(root, "worktree", "remove", "--force", l.worktree);
+  assert.strictEqual(fs.existsSync(res.logPath), false);
+});
+
+test("runWorktreeSetup: a failing command is a warning with the log tail, never a throw", () => {
+  const root = makeBranchModeProject();
+  setConfigKey(root, "worktree_setup", "echo first-line; echo boom >&2; exit 3");
+  addTaskWorktree(root, "001-x", "feature/001-x");
+  const res = plansGit.runWorktreeSetup(root, "001-x");
+  assert.strictEqual(res.ran, true);
+  assert.strictEqual(res.ok, false);
+  assert.strictEqual(res.status, 3);
+  assert.match(res.tail.join("\n"), /boom/);
+  assert.strictEqual(res.warnings.length, 1);
+  assert.match(res.warnings[0], /exit 3/);
+});
+
+test("runWorktreeSetup: a command that outlives timeout_seconds is stopped and reported", () => {
+  const root = makeBranchModeProject();
+  setConfigKey(root, "worktree_setup", { command: "sleep 5", timeout_seconds: 1 });
+  addTaskWorktree(root, "001-x", "feature/001-x");
+  const res = plansGit.runWorktreeSetup(root, "001-x");
+  assert.strictEqual(res.ok, false);
+  assert.strictEqual(res.timedOut, true);
+  assert.match(res.warnings[0], /timed out after 1s/);
+});
+
+test("runWorktreeSetup: a missing worktree is a warning and nothing runs", () => {
+  const root = makeBranchModeProject();
+  setConfigKey(root, "worktree_setup", "touch ran.txt");
+  const res = plansGit.runWorktreeSetup(root, "009-missing");
+  assert.strictEqual(res.ran, false);
+  assert.match(res.warnings[0], /does not exist/);
+});
+
+test("runWorktreeSetup: a multi-repo parent (not a git repo) runs in .worktrees/NNN-slug and logs outside it", () => {
+  const root = path.join(tmpRoot, "parent");
+  writeConfig(path.join(root, ".plans"), { worktree_setup: "echo $PLANS_TASK > task.txt" });
+  const wt = path.join(root, ".worktrees", "003-x");
+  fs.mkdirSync(wt, { recursive: true });
+  const res = plansGit.runWorktreeSetup(root, "003-x");
+  assert.strictEqual(res.ok, true, JSON.stringify(res));
+  assert.strictEqual(fs.readFileSync(path.join(wt, "task.txt"), "utf8").trim(), "003-x");
+  assert.deepStrictEqual(fs.readdirSync(wt), ["task.txt"]);
+  fs.rmSync(res.logPath, { force: true });
+});

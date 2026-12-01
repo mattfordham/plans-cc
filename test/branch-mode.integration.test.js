@@ -389,3 +389,44 @@ test("a nested root: prefixed branch, toplevel worktree, .plans link at the root
   assert.strictEqual(gitOk(layout.worktree, "diff", "--cached", "--name-only"), "");
   assert.strictEqual(gitOk(layout.worktree, "status", "--porcelain"), "");
 });
+
+// --- execution-config / worktree-setup CLI ---
+
+function plainProject(config) {
+  const root = path.join(tmpRoot, "proj");
+  fs.mkdirSync(root);
+  gitOk(root, "init", "-q", "-b", "main");
+  write(path.join(root, ".gitignore"), ".plans\n.worktrees/\n");
+  gitOk(root, "add", "-A");
+  gitOk(root, "commit", "-q", "-m", "init");
+  write(path.join(root, ".plans", "config.json"), JSON.stringify(config));
+  return root;
+}
+
+test("execution-config prints today's defaults when the key is absent, and the configured values otherwise", () => {
+  const root = plainProject({ git_commits: true });
+  assert.strictEqual(cliOut(root, "execution-config"), "worktree: off\nkeep: false\n");
+  write(path.join(root, ".plans", "config.json"), JSON.stringify({ execution: { worktree: "required", keep: true } }));
+  assert.strictEqual(cliOut(path.join(root, ".plans"), "execution-config"), "worktree: required\nkeep: true\n");
+});
+
+test("worktree-setup: Skipped without config, OK on success, Warning plus log tail on failure — always exit 0", () => {
+  const root = plainProject({ git_commits: true });
+  gitOk(root, "worktree", "add", "-q", path.join(root, ".worktrees", "001-x"), "-b", "feature/001-x");
+
+  assert.strictEqual(cliOut(root, "worktree-setup", "001-x"), "Skipped: no worktree_setup configured\n");
+
+  write(path.join(root, ".plans", "config.json"), JSON.stringify({ worktree_setup: 'echo "$PLANS_BRANCH" > b.txt' }));
+  const ok = cli(root, "worktree-setup", "001-x", "--branch", "feature/custom");
+  assert.strictEqual(ok.status, 0);
+  assert.match(ok.stdout, /^OK: worktree setup finished in \d+s \(log: .+plans-setup\.log\)\n$/);
+  assert.strictEqual(read(path.join(root, ".worktrees", "001-x", "b.txt")).trim(), "feature/custom");
+
+  write(path.join(root, ".plans", "config.json"), JSON.stringify({ worktree_setup: "echo boom; exit 2" }));
+  const bad = cli(root, "worktree-setup", "001-x");
+  assert.strictEqual(bad.status, 0);
+  assert.match(bad.stdout, /^Warning: worktree_setup failed \(exit 2\) — log: /);
+  assert.match(bad.stdout, /\n {2}\| boom\n/);
+
+  assert.match(cliOut(root, "worktree-setup"), /^Warning: plans-git worktree-setup needs <NNN-slug>/);
+});

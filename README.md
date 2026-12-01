@@ -138,6 +138,7 @@ This auto-captures, auto-elaborates, and starts executing — all in one command
 | `/plan-execute <id> branch` | Execute with a dedicated git branch |
 | `/plan-execute <id> use worktree` | Execute in an isolated git worktree |
 | `/plan-execute <id> worktree keep` | Execute in a worktree and keep it for review (enables parallel review) |
+| `/plan-execute <id> no-worktree` | Run in the current checkout when `execution.worktree` is `"default"` |
 | `/plan-review <id>` | Checkout a task's branch and display a diff summary for manual testing |
 | `/plan-spawn <ids...>` | Fan out N tasks in parallel, each in its own worktree (always autonomous) |
 
@@ -314,7 +315,7 @@ After running `/plan-init`, your project will have:
   CONTEXT.md      # Project knowledge (tech stack, patterns, conventions)
   PROGRESS.md     # Current work status and stats
   HISTORY.md      # Completed work archive
-  config.json     # Settings (git_commits, next_id, idea_next_id, plan_comments)
+  config.json     # Settings (git_commits, next_id, idea_next_id, plan_comments; optional keys below)
   pending/        # Active task files
     001-fix-auth-bug.md
     002-add-dark-mode.md
@@ -327,6 +328,10 @@ Task files are plain markdown with metadata at the top and sections for What, Wh
 `config.json` includes a `plan_comments` setting (asked during `/plan-init`): set it to `false` to forbid executors from writing plan/task-referencing code comments (e.g. `// Task #012 Step 3`) — useful for projects that don't keep `.plans/` in the repo. A missing key means such comments are allowed.
 
 **Monorepos (nested project roots).** A `.plans/` can live below the git toplevel, e.g. one per package at `packages/<x>/.plans` plus a suite-wide one at the root; the nearest `.plans/` from your working directory wins. Execution worktrees for a nested root are created at `<toplevel>/.worktrees/<branch_prefix>-NNN-slug`, with the `.plans` symlink at the root's own path inside the worktree. Add an optional `"branch_prefix": "<x>"` to that root's `config.json` to namespace its suggested branches (`<x>/feature/100-slug`) and worktree names. Absent, branch names are unchanged.
+
+**Worktrees by default.** If several sessions share one checkout (parallel agents, a monorepo with one agent per package), a single run without `worktree` checks out a branch underneath everyone else. Add `"execution": {"worktree": "default", "keep": true}` to `config.json` and every `/plan-execute` runs as `worktree keep`; `no-worktree` opts one run out. Use `"worktree": "required"` to forbid running in the main checkout at all.
+
+**Preparing new worktrees.** A fresh worktree has only tracked files: no `node_modules`, no build directory. Set `"worktree_setup"` to a shell command (or `{"command": …, "timeout_seconds": …}`) and plans-cc runs it in each new execution worktree, from the project root's directory inside it. The command gets `PLANS_ROOT`, `PLANS_TOPLEVEL` (the main checkout, handy for reusing caches), `PLANS_WORKTREE`, `PLANS_WORKDIR`, `PLANS_TASK` and `PLANS_BRANCH`; its output goes to a log, and a failure is reported but never stops the task. For example `"worktree_setup": "npm ci"`, or a script checked into your repo.
 
 ## Desktop app (macOS)
 

@@ -321,7 +321,7 @@ Quickly capture a task idea with minimal friction. The goal is fast capture — 
     Read `skills/plan-execute/SKILL.md` and follow its steps 1–15 for the task ID:
     - If `auto_worktree` is true, set `worktree_mode = true` and `branch_mode = true` (auto-create branch + worktree without asking)
     - If `auto_branch` is true (but not `auto_worktree`), set `branch_mode = true` (auto-create git branch without asking)
-    - If neither is true, the git branch question proceeds normally (user is asked)
+    - If neither is true, the git branch question proceeds normally (user is asked) — unless the project's `execution` config key makes worktrees the default, which plan-execute step 2 applies here exactly as for a direct `/plan-execute` (see the **Execution defaults** contract in CLAUDE.md)
     - Execution proceeds normally — observation steps still pause for user feedback
     - All other interactive prompts (elaboration gate, etc.) behave normally
 
