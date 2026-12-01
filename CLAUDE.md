@@ -441,9 +441,15 @@ optional `execution` object in `.plans/config.json` makes worktree execution the
 ```
 
 - `worktree: "default"` — every `/plan-execute` (and `/plan-capture … go`) runs as if `worktree`
-  were given; `no-worktree` (or `no worktree`) opts a single run out.
-- `worktree: "required"` — the same, but `no-worktree` is an error, the review-resume question
-  never offers the current directory, and nothing runs in the main checkout.
+  were given, and every `/plan-review` as if `worktree` were given (a task without a kept
+  worktree is reviewed in a fresh one); `no-worktree` (or `no worktree`) opts a single run out.
+- `worktree: "required"` — the same, but `no-worktree` is an error and the review-resume question
+  never offers the current directory.
+- Under either value no skill switches the main checkout's branch: `/plan-reopen` stops offering
+  "Checkout branch", and `/plan-merge-reviews` builds its dry-run and integration branch in a
+  worktree at `.worktrees/[branch_prefix-]integration-review-NNN-MMM`. (`/plan-pause`,
+  `/plan-backlog` and `/plan-complete` only switch it back when a review was done in it, which no
+  longer happens.)
 - `keep: true` — a worktree run also keeps its worktree (as `keep`), so it is reviewed in place
   and torn down by `/plan-complete`.
 - With `worktree` set to `default`/`required`, plan-execute step 7c's **pre-switch** (which
@@ -453,8 +459,9 @@ optional `execution` object in `.plans/config.json` makes worktree execution the
   `keep: …`). Unknown values read as absent. **Absent ⇒ `worktree: off`, `keep: false` — today's
   behavior exactly**, byte-identical. Not seeded by `/plan-init`.
 - Call sites: `plan-execute` step 2 (applied after keyword detection; also reached by
-  `plan-capture`'s auto-execute), step 6 (review-resume question), step 7c (pre-switch).
-  `plan-spawn` always uses worktrees and ignores the key.
+  `plan-capture`'s auto-execute), step 6 (review-resume question), step 7c (pre-switch);
+  `plan-review` step 2; `plan-reopen` step 5b; `plan-merge-reviews` step 2. `plan-spawn` always
+  uses worktrees and ignores the key.
 
 ### Worktree setup (`worktree_setup`) — cross-skill contract
 

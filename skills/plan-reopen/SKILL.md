@@ -81,6 +81,7 @@ If `$ARGUMENTS` contains any of these words (case-insensitive) alongside the tas
     - If no branch field, skip to step 6
     - Get the branch name from the task file
     - Check if branch exists locally: `git branch --list [branch-name]`
+    - **Shared main checkout** (see the **Execution defaults** contract in `CLAUDE.md`): run `node ~/.claude/plans-cc/plans-git.js execution-config`. If it prints `worktree: default` or `worktree: required`, do NOT offer a checkout — the main checkout is shared and must not switch branches. Set `branch_choice = "Stay on current branch"`, ask nothing, and in the confirmation say `Branch [branch-name] kept — /plan-execute NNN continues it in a worktree.` With `worktree: off` (key absent, or helper missing) continue below — today's behavior exactly.
     - **If branch exists, use `AskUserQuestion` tool:**
       - Header: "Branch"
       - Question: "Branch '[branch-name]' exists. Would you like to check it out to continue work?"

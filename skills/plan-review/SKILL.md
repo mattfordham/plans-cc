@@ -20,14 +20,16 @@ Review a task that has completed execution (typically via worktree workflow). **
 
 **Optional `worktree` keyword (opt-in, at-review-time worktree isolation).** Passing the `worktree` keyword (`/plan-review NNN worktree`) requests that the review run inside its own worktree even when the task was *not* executed with `keep`. Its behavior:
 
+- **The project can turn the flag on for every review** via the optional `execution` config key (`"worktree": "default"` or `"required"` — see step 2 and the **Execution defaults** contract in `CLAUDE.md`); `no-worktree` opts a single review out under `"default"`.
 - **With no flag (the default): behavior is byte-for-byte as it is today.** A kept worktree is still reviewed in place via its live `**Worktree:**` field; a plain task is still checked out in the main project directory. Nothing changes unless the keyword is present.
 - **Flag passed, task already has a live `**Worktree:**` field: silent no-op.** The existing field already drives in-worktree review (step 3.5), so there is nothing to create — the flag simply has no additional effect.
 - **Flag passed, task has NO live worktree: a worktree is CREATED** (new step 3.4) so the task can be reviewed in isolation, concurrently with other in-progress or in-review work — without re-running execution and without occupying the shared main checkout. This is a second, at-review-time path to the same concurrent-review state that executing with `keep` produces.
 
 ## Arguments
 
-- `$ARGUMENTS`: Task ID (e.g., "1", "01", or "001"), optionally followed by the `worktree` keyword.
+- `$ARGUMENTS`: Task ID (e.g., "1", "01", or "001"), optionally followed by the `worktree` or `no-worktree` keyword.
 
+- **No-worktree keyword detection** (first, because it contains the word `worktree`). Set `no_worktree = true` if `$ARGUMENTS` contains `no-worktree` or `no worktree` (case-insensitive), and strip it. It only matters under the **Execution defaults** below. Combined with `worktree`, error `no-worktree conflicts with worktree — pick one.` and stop.
 - **Worktree keyword detection.** Set `review_worktree_flag = true` if `$ARGUMENTS` contains any of (case-insensitive): `worktree`, `use worktree`, `with worktree` — reusing plan-execute's exact keyword vocabulary for consistency (see plan-execute Arguments "Worktree keyword detection"). **Strip the matched keyword from `$ARGUMENTS` before the ID parse**, so the remaining tokens are just the (optional) task ID. Default `review_worktree_flag = false` when no keyword is present. The ID parse (and the no-ID auto-select case) in step 2 runs on the stripped `$ARGUMENTS`, so `/plan-review worktree` (no ID) still auto-selects, and `/plan-review 5 worktree` resolves to task 5.
 
 ## Steps
@@ -43,7 +45,12 @@ Review a task that has completed execution (typically via worktree workflow). **
    - Print exactly one line naming how many notes were applied: `Skill notes: applied <n> note(s) from .plans/SKILL_NOTES.md` (count the applicable bullets across `## all` + `## plan-review`). Print nothing when the file is absent or empty.
 
 2. **Parse and resolve task ID**
-   - **First, detect and strip the worktree keyword** (see the Arguments section): set `review_worktree_flag = true` if `$ARGUMENTS` contains any of (case-insensitive) `worktree`, `use worktree`, `with worktree`, then **remove the matched keyword from `$ARGUMENTS`**. Default `false`. Do this BEFORE the ID parse below so the ID resolution (and the no-ID auto-select case) operates on the stripped argument string.
+   - **First, detect and strip the worktree keyword** (see the Arguments section): set `review_worktree_flag = true` if `$ARGUMENTS` contains any of (case-insensitive) `worktree`, `use worktree`, `with worktree`, then **remove the matched keyword from `$ARGUMENTS`**. Default `false`. Do this BEFORE the ID parse below so the ID resolution (and the no-ID auto-select case) operates on the stripped argument string. (Detect and strip `no-worktree` before this — see the Arguments section.)
+   - **Apply the Execution defaults** (see the **Execution defaults** contract in `CLAUDE.md`): run `node ~/.claude/plans-cc/plans-git.js execution-config`. **`worktree: off` (the key is absent, or the helper is missing) ⇒ change nothing — today's behavior exactly.** Otherwise:
+     - `worktree: default` — unless `no_worktree` is set, set `review_worktree_flag = true`.
+     - `worktree: required` — set `review_worktree_flag = true`. If `no_worktree` is set, error `This project requires worktree execution (execution.worktree = "required" in .plans/config.json); reviewing in the main checkout is not allowed.` and stop.
+     - When this set the flag, print one line: `Execution defaults: reviewing in a worktree (from .plans/config.json)`.
+     - The flag behaves exactly as if `worktree` had been typed: a kept worktree is still reviewed in place (step 3.5), and a task without one gets a review worktree (step 3.4) instead of a checkout in the main project directory. `keep` does not apply to review.
    - Accept flexible ID formats: "1", "01", "001"
    - Zero-pad to 3 digits for file lookup
    - Find task file in `.plans/pending/NNN-*.md`
