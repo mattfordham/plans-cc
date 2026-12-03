@@ -456,6 +456,16 @@ test("pinned-ensure / pinned-claim / pinned-release drive the pinned worktree an
   assert.match(cliOut(root, "pinned-claim", "002-y"), /^Error: pinned-claim needs <NNN-slug> --branch <branch>/);
 });
 
+test("execution-config prints review: pinned and the pinned paths for a review-pinned config", () => {
+  const root = plainProject({ execution: { worktree: "required", review: "pinned", path: ".worktrees/app" } });
+  const pinned = path.join(root, ".worktrees", "app");
+  assert.strictEqual(
+    cliOut(root, "execution-config"),
+    `worktree: required\nkeep: false\npath: .worktrees/app\nreview: pinned\npinned_worktree: ${pinned}\npinned_workdir: ${pinned}\n`
+  );
+  assert.match(cliOut(root, "pinned-ensure"), new RegExp(`^OK: pinned worktree ${pinned} \\(created\\)\\n$`));
+});
+
 test("execution-config warns about a pinned config without a usable path", () => {
   const root = plainProject({ execution: { worktree: "pinned", path: "../outside" } });
   assert.match(cliOut(root, "execution-config"), /^worktree: off\nkeep: false\npath: \nWarning: execution.worktree is "pinned" but execution.path/);

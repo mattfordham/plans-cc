@@ -452,6 +452,9 @@ optional `execution` object in `.plans/config.json` makes worktree execution the
   longer happens.)
 - `worktree: "pinned"` with `path` — every task runs in ONE long-lived worktree instead; see
   **Pinned worktree** below.
+- `review: "pinned"` with `path` (alongside `worktree: "default"`/`"required"`) — tasks execute in
+  parallel, each in its own worktree, and are reviewed one at a time in ONE long-lived worktree;
+  see **Pinned worktree** below.
 - `keep: true` — a worktree run also keeps its worktree (as `keep`), so it is reviewed in place
   and torn down by `/plan-complete`.
 - With `worktree` set to `default`/`required`, plan-execute step 7c's **pre-switch** (which
@@ -500,6 +503,33 @@ also a natural place to hack outside the plan system — whose build state stays
 - Hacking outside the plan system happens in the same worktree while no task holds it: switch
   to a branch, work, land it on the default branch, then `git switch --detach <default>`. A
   claim refuses while it is dirty or on such a branch, naming the command to hand it back.
+
+**Review-only pinning (`execution.review: "pinned"`).** When execution should run in parallel
+but review needs one warm, shared place (a build that installs system-wide, a dev server on a
+fixed port), pin only the review:
+
+```json
+"execution": { "worktree": "required", "review": "pinned", "path": ".worktrees/web" }
+```
+
+- Valid only with `worktree: "default"`/`"required"` and a valid `path`; otherwise
+  `execution.review` is dropped with a `Warning:` and the worktree mode stays. It forces
+  `keep: false` (warning if `keep: true` was set): the execution worktree must be removed at
+  finish, because git lets a branch be checked out in only one worktree at a time.
+  `execution-config` prints `review: pinned` after `path:`, then the `pinned_worktree:` /
+  `pinned_workdir:` lines; without it the output is byte-identical to before.
+- `plan-execute` behaves exactly as `default`/`required` (a per-task worktree, removed at
+  finish, task → `review`) and never touches the pinned worktree, so any number of tasks
+  execute at once. Re-executing a task that `/plan-review` already moved into the pinned
+  worktree resumes there.
+- `plan-review` claims the pinned worktree (removing a leftover per-task worktree of the task
+  first). While another task holds it, the claim is refused and the task stays `review`:
+  queued until the holder is completed or backlogged.
+- `plan-complete` releases it and `plan-backlog` releases it (and, here, drops the
+  `**Worktree:**` field, since the task no longer holds it) — both keyed on the
+  `pinned_workdir:` line, so they serve both pinned forms.
+- `pinned-claim` refuses when the task branch is still checked out in another worktree,
+  naming it.
 
 ### Worktree setup (`worktree_setup`) — cross-skill contract
 

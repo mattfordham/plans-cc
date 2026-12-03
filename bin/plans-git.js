@@ -20,7 +20,10 @@
 //                                                    worktree, workdir, plans_link,
 //                                                    plans_target
 //   node plans-git.js execution-config               print `worktree: off|default|required|pinned`,
-//                                                    `keep: true|false` and `path: <pinned path>`
+//                                                    `keep: true|false` and `path: <pinned path>`,
+//                                                    then `review: pinned` when set, and
+//                                                    `pinned_worktree:`/`pinned_workdir:` for
+//                                                    either pinned form
 //                                                    (the optional `execution` config key)
 //   node plans-git.js pinned-ensure [--target <b>]   create the pinned worktree if missing
 //   node plans-git.js pinned-claim <NNN-slug> --branch <b> [--target <b>]
@@ -144,7 +147,8 @@ try {
     console.log(`worktree: ${ex.worktree}`);
     console.log(`keep: ${ex.keep}`);
     console.log(`path: ${ex.path || ""}`);
-    if (ex.worktree === "pinned") {
+    if (ex.review === "pinned") console.log("review: pinned");
+    if (ex.worktree === "pinned" || ex.review === "pinned") {
       const l = plansGit.pinnedLayout(root);
       console.log(`pinned_worktree: ${l.worktree}`);
       console.log(`pinned_workdir: ${l.workdir}`);

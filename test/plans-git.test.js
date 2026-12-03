@@ -1496,6 +1496,83 @@ test("claimPinned: refuses while another task holds the pinned worktree", () => 
   assert.match(res.error, /held by task #100/);
 });
 
+// --- review in the pinned worktree (execution.review = "pinned") ---
+
+test("readExecutionConfig: review pinned needs default/required and a safe path, and never keeps", () => {
+  const ok = path.join(tmpRoot, "rv-ok");
+  writeConfig(path.join(ok, ".plans"), { execution: { worktree: "required", review: " Pinned ", path: ".worktrees/web/" } });
+  assert.deepStrictEqual(plansGit.readExecutionConfig(ok), { worktree: "required", keep: false, path: ".worktrees/web", review: "pinned" });
+
+  const kept = path.join(tmpRoot, "rv-keep");
+  writeConfig(path.join(kept, ".plans"), { execution: { worktree: "default", keep: true, review: "pinned", path: ".worktrees/web" } });
+  const k = plansGit.readExecutionConfig(kept);
+  assert.strictEqual(k.keep, false);
+  assert.strictEqual(k.review, "pinned");
+  assert.match(k.warning, /keep is ignored/);
+
+  for (const [exec, why] of [
+    [{ worktree: "required", review: "pinned" }, /execution\.path/],
+    [{ worktree: "required", review: "pinned", path: "../x" }, /execution\.path/],
+    [{ worktree: "pinned", review: "pinned", path: ".worktrees/web" }, /review/],
+    [{ review: "pinned", path: ".worktrees/web" }, /review/],
+  ]) {
+    const root = path.join(tmpRoot, `rv${Math.random().toString(36).slice(2)}`);
+    writeConfig(path.join(root, ".plans"), { execution: exec });
+    const ex = plansGit.readExecutionConfig(root);
+    assert.strictEqual(ex.review, undefined, JSON.stringify(exec));
+    assert.match(ex.warning || "", why, JSON.stringify(exec));
+  }
+
+  const other = path.join(tmpRoot, "rv-other");
+  writeConfig(path.join(other, ".plans"), { execution: { worktree: "required", review: "worktree" } });
+  assert.deepStrictEqual(plansGit.readExecutionConfig(other), { worktree: "required", keep: false, path: null });
+});
+
+function makeReviewPinnedProject() {
+  return makePinnedProject({ execution: { worktree: "required", review: "pinned", path: ".worktrees/web" } });
+}
+
+test("pinnedLayout: review pinned places the pinned worktree at the configured path", () => {
+  const { web, pinned, workdir } = makeReviewPinnedProject();
+  const l = plansGit.pinnedLayout(web);
+  assert.strictEqual(l.worktree, pinned);
+  assert.strictEqual(l.workdir, workdir);
+});
+
+test("claimPinned (review pinned): checks out a branch executed in a since-removed worktree", () => {
+  const { top, web, pinned } = makeReviewPinnedProject();
+  const exec = path.join(top, ".worktrees", "web-100-slug");
+  gitOk(top, "worktree", "add", "-q", exec, "-b", "web/feature/100-slug", "main");
+  fs.writeFileSync(path.join(exec, "work.txt"), "done\n");
+  gitOk(exec, "add", "work.txt");
+  gitOk(exec, "commit", "-q", "-m", "work");
+  gitOk(top, "worktree", "remove", exec);
+  const res = plansGit.claimPinned(web, "100-slug", { branch: "web/feature/100-slug", target: "main" });
+  assert.strictEqual(res.ok, true, JSON.stringify(res));
+  assert.strictEqual(gitOk(pinned, "branch", "--show-current"), "web/feature/100-slug");
+  assert.strictEqual(fs.existsSync(path.join(pinned, "work.txt")), true);
+  plansGit.releasePinned(web, { target: "main" });
+});
+
+test("claimPinned: names the other worktree when the task branch is still checked out there", () => {
+  const { top, web } = makeReviewPinnedProject();
+  const exec = path.join(top, ".worktrees", "web-101-slug");
+  gitOk(top, "worktree", "add", "-q", exec, "-b", "web/feature/101-slug", "main");
+  const res = plansGit.claimPinned(web, "101-slug", { branch: "web/feature/101-slug", target: "main" });
+  assert.strictEqual(res.ok, false);
+  assert.match(res.error, /checked out in .*web-101-slug/);
+  gitOk(top, "worktree", "remove", exec);
+});
+
+test("releasePinned (review pinned): hands the worktree back detached", () => {
+  const { top, web, pinned } = makeReviewPinnedProject();
+  plansGit.claimPinned(web, "102-slug", { branch: "web/feature/102-slug", target: "main" });
+  const res = plansGit.releasePinned(web, { target: "main" });
+  assert.strictEqual(res.ok, true, JSON.stringify(res));
+  assert.strictEqual(run(pinned, "symbolic-ref", "-q", "HEAD").status, 1, "detached");
+  gitOk(top, "branch", "-D", "web/feature/102-slug");
+});
+
 test("claimPinned: refuses uncommitted changes and a branch that belongs to no task", () => {
   const { web, pinned } = makePinnedProject();
   plansGit.ensurePinned(web, { target: "main" });
